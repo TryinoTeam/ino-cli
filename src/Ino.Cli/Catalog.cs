@@ -1,4 +1,8 @@
+#if INO_ENGINE
+namespace InoLoyalty.Api.Management.Mcp;   // compiled into the engine for the remote MCP (MCP/CLI P2.1): one source
+#else
 namespace Ino.Cli;
+#endif
 
 public enum OperationClass { Read, Write }
 

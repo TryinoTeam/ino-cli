@@ -52,7 +52,7 @@ public static class McpServe
 
     public static bool WritesAvailable(McpSettings s) => s.AllowWrites && !s.Live;
 
-    /// <summary>Removes query strings and fragments from every string field named url/Url in a JSON tree.</summary>
+    /// <summary>Keeps only the scheme and host of every string field named url/Url in a JSON tree (paths and queries may carry tokens).</summary>
     internal static JsonNode? StripUrlQueries(JsonNode? node)
     {
         switch (node)
@@ -60,7 +60,7 @@ public static class McpServe
             case JsonObject o:
                 foreach (var (k, v) in o.ToList())
                     o[k] = k.Equals("url", StringComparison.OrdinalIgnoreCase) && v is JsonValue jv && jv.GetValueKind() == JsonValueKind.String && Uri.TryCreate(jv.GetValue<string>(), UriKind.Absolute, out var u)
-                        ? JsonValue.Create(u.GetLeftPart(UriPartial.Path) + (string.IsNullOrEmpty(u.Query) ? "" : "?[query removed]"))
+                        ? JsonValue.Create($"{u.Scheme}://{u.Host}/[path removed]")      // the path may carry a token (Slack, Discord): the remote MCP's rule too
                         : StripUrlQueries(v?.DeepClone());
                 return o;
             case JsonArray a:

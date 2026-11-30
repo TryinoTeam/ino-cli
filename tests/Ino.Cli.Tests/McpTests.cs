@@ -189,11 +189,12 @@ public class McpTests
     }
 
     [Fact]
-    public void Webhook_urls_lose_their_query()
+    public void Webhook_urls_keep_only_their_host()
     {
-        var body = JsonNode.Parse("{\"Data\":{\"subscriptions\":[{\"url\":\"https://rx.example.test/hook?token=abc123\",\"id\":\"s1\"}]}}");
+        var body = JsonNode.Parse("{\"Data\":{\"subscriptions\":[{\"url\":\"https://rx.example.test/services/T0KEN/hook?token=abc123\",\"id\":\"s1\"}]}}");
         var o = McpServe.StripUrlQueries(body)!.ToJsonString();
         Assert.DoesNotContain("abc123", o);
-        Assert.Contains("https://rx.example.test/hook?[query removed]", o);
+        Assert.DoesNotContain("T0KEN", o);
+        Assert.Contains("https://rx.example.test/[path removed]", o);
     }
 }

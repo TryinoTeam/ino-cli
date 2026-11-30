@@ -57,6 +57,7 @@ sealed class Harness : IDisposable
     /// <summary>Fake browser and Ino Auth for `ino login`.</summary>
     public Func<Uri, Task>? Browser;
     public HttpMessageHandler? Auth;
+    public Stream? McpIn, McpOut;
     /// <summary>The store catalog and Tryino's intake (`ino hub`).</summary>
     public HttpMessageHandler? Hub;
     /// <summary>git and other captured commands (`ino hub submit`).</summary>
@@ -74,6 +75,7 @@ sealed class Harness : IDisposable
             Out = o, Err = e, In = new StringReader(stdin), InputIsTerminal = false, Env = Env, Profiles = Store,
             ClientFactory = (c, l) => new ChannelClient(c, Api ?? Http) { Lock = l },
             LocalHandler = Local, Delay = Delay, HubHandler = Hub, Capture = Capture, OpenBrowser = Browser, AuthHandler = Auth,
+            McpInput = McpIn, McpOutput = McpOut,
         };
         var code = await Commands.RunAsync(args, ctx, Token);
         return (code, o.ToString(), e.ToString());

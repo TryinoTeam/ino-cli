@@ -64,6 +64,17 @@ public class AgentSetupTests
     }
 
     [Fact]
+    public void Remote_registers_the_proxy_with_the_profile_and_no_channel_key()
+    {
+        var home = Temp("ino-home");
+        var s = new AgentSetup(home, home);
+        var args = s.ServerEntry("dev", false, out _, remote: true)["args"]!.AsArray().Select(a => a!.ToString()).ToList();
+        Assert.Equal(["mcp", "proxy", "--profile", "dev"], args.TakeLast(4));
+        Assert.DoesNotContain("serve", args);
+        Assert.Contains("mcp proxy --profile dev", s.RegisterServer("claude-code", "dev", dryRun: true, remote: true).Detail.Replace("\"", "").Replace(",", " "));
+    }
+
+    [Fact]
     public void Dry_run_changes_nothing()
     {
         var home = Temp("ino-home");

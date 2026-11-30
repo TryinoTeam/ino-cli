@@ -35,11 +35,12 @@ public sealed class AgentSetup(string home, string workingDir, Func<string, stri
         return (process, [], process.Contains("/_npx/", StringComparison.Ordinal) ? "ino runs from the npx cache; install it (Homebrew, winget or npm -g) so the path stays valid" : null);
     }
 
-    public JsonObject ServerEntry(string profile, bool vscodeStyle, out string? warning)
+    public JsonObject ServerEntry(string profile, bool vscodeStyle, out string? warning, bool remote = false)
     {
         var (cmd, args, w) = SelfCommand();
         warning = w;
-        args.AddRange(["mcp", "serve", "--profile", profile, "--toolsets", "dev,integration"]);
+        // P2.1: --remote uses the tenant's remote MCP through `ino mcp proxy` (the person's `ino login`), the local server uses the channel key.
+        args.AddRange(remote ? ["mcp", "proxy", "--profile", profile] : ["mcp", "serve", "--profile", profile, "--toolsets", "dev,integration"]);
         var o = new JsonObject { ["command"] = cmd, ["args"] = new JsonArray(args.Select(a => (JsonNode)a).ToArray()) };
         if (vscodeStyle) o["type"] = "stdio";
         return o;
@@ -97,10 +98,10 @@ public sealed class AgentSetup(string home, string workingDir, Func<string, stri
     }
 
     /// <summary>Adds or updates the "ino" server in a client's JSON file, keeping everything else.</summary>
-    public SetupStep RegisterServer(string client, string profile, bool dryRun)
+    public SetupStep RegisterServer(string client, string profile, bool dryRun, bool remote = false)
     {
         var vscode = client == "vscode";
-        var entry = ServerEntry(profile, vscode, out var warning);
+        var entry = ServerEntry(profile, vscode, out var warning, remote);
         if (client == "claude-code") return RegisterClaudeCode(entry, dryRun, warning);
         var path = SafeTarget(ConfigPath(client));
         var section = vscode ? "servers" : "mcpServers";

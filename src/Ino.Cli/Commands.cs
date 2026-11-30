@@ -2283,6 +2283,19 @@ public static class Commands
             exit = await McpServe.RunAsync(settings, ctx.McpInput, ctx.McpOutput, ct);
         });
         mcp.Subcommands.Add(serve);
+        // MCP/CLI P2.1: the tenant's remote MCP through this machine's Ino sign-in (`ino login`), for clients that cannot sign in to Ino themselves.
+        var proxyToolsets = new Option<string?>("--toolsets") { Description = "Tool sets of the remote MCP: dev, integration (default: both)" };
+        var proxy = new Command("proxy", "Connect a local AI client (stdio) to your tenant's remote MCP with your `ino login` sign-in; the token never reaches the client") { proxyToolsets };
+        Bind(proxy, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var target = InoLogin.TargetOf(prof.BaseUrl);
+            ctx.Err.WriteLine($"ino mcp proxy: profile {name}, tenant {target.Tenant}; remote MCP {target.Issuer.GetLeftPart(UriPartial.Authority)}/t/{target.Tenant}/mcp.");
+            using var input = new StreamReader(ctx.McpInput ?? Console.OpenStandardInput(), new System.Text.UTF8Encoding(false));
+            await using var output = new StreamWriter(ctx.McpOutput ?? Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { NewLine = "\n" };
+            exit = await InoLogin.McpProxyAsync(ctx, name, target, pr.GetValue(proxyToolsets), input, output, ct);
+        });
+        mcp.Subcommands.Add(proxy);
         root.Subcommands.Add(mcp);
 
         // ---------------------------------------------------------------- agent
@@ -2292,18 +2305,21 @@ public static class Commands
         var skillsScope = new Option<string>("--skills-scope") { Description = "global (~/.claude/skills) or local (<project>/.claude/skills); Claude Code only", DefaultValueFactory = _ => "global" };
         skillsScope.AcceptOnlyFromAmong("global", "local");
         var dryRun = new Option<bool>("--dry-run") { Description = "Show what would change; change nothing" };
-        var setup = new Command("setup", "Register `ino mcp serve` with a client and install the Ino skills. Existing settings are kept and backed up (*.bak)") { client, skillsScope, dryRun };
+        var remoteMcp = new Option<bool>("--remote") { Description = "Use your tenant's remote MCP through `ino mcp proxy` (your `ino login` sign-in) instead of the local server with a channel key" };
+        var setup = new Command("setup", "Register `ino mcp serve` (or, with --remote, `ino mcp proxy`) with a client and install the Ino skills. Existing settings are kept and backed up (*.bak)") { client, skillsScope, dryRun, remoteMcp };
         Bind(setup, pr =>
         {
             var home = ctx.Env.TryGetValue("HOME", out var hm) && !string.IsNullOrEmpty(hm) ? hm : System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
             var name = pr.GetValue(profile) ?? ctx.Profiles.Load().DefaultProfile
                 ?? throw new CliException(ExitCodes.Usage, "NO_PROFILE", "No profile yet. Create one with `ino profile add`, then run setup again.");
-            var (stored, _) = ctx.Profiles.ResolveStoredOnly(name);
-            if (stored.Connection.IsLive)
+            var remote = pr.GetValue(remoteMcp);
+            var (stored, _) = remote ? (null!, null!) : ctx.Profiles.ResolveStoredOnly(name);
+            if (remote) ctx.Profiles.ResolveForLogin(name);      // the profile must exist; `ino login` signs it in
+            else if (stored.Connection.IsLive)
                 ctx.Err.WriteLine($"Note: profile {name} is live. The MCP server will allow only three side-effect-free queries there; for integration work use a test profile.");
             var s = new AgentSetup(home, ctx.WorkingDir ?? Directory.GetCurrentDirectory(), ctx.RunProcess);
             var c = pr.GetValue(client)!;
-            var steps = new List<SetupStep> { s.RegisterServer(c, name, pr.GetValue(dryRun)) };
+            var steps = new List<SetupStep> { s.RegisterServer(c, name, pr.GetValue(dryRun), remote) };
             if (c == "claude-code") steps.AddRange(s.InstallSkills(pr.GetValue(skillsScope)!, pr.GetValue(dryRun)));
             if (c == "claude-desktop") ctx.Err.WriteLine("Skills: Claude Desktop does not read ~/.claude/skills; upload them in Settings → Capabilities if you want them there.");
             var verb = pr.GetValue(dryRun) ? "would change" : "changed";
@@ -2312,7 +2328,8 @@ public static class Commands
                 ["dryRun"] = pr.GetValue(dryRun), ["client"] = c, ["profile"] = name,
                 ["steps"] = new JsonArray(steps.Select(x => (JsonNode)new JsonObject { ["kind"] = x.Kind, ["target"] = x.Target, ["detail"] = x.Detail, ["changed"] = x.Changed }).ToArray()),
             }, string.Join("\n", steps.Select(x => $"{(x.Changed ? verb : "unchanged"),-13} {x.Kind,-10} {x.Target}" + (x.Kind == "mcp-server" ? $"\n              {x.Detail}" : "")))
-               + "\nWrites stay off. To allow them on a test profile: `ino profile set " + name + " --mcp-writes on`, then add --allow-writes to the server's args.");
+               + (remote ? $"\nThe client reaches your tenant's remote MCP (read tools) as you: run `ino login --profile {name}` first; the sign-in lasts 14 days."
+                   : "\nWrites stay off. To allow them on a test profile: `ino profile set " + name + " --mcp-writes on`, then add --allow-writes to the server's args."));
             return Task.CompletedTask;
         });
         agent.Subcommands.Add(setup);

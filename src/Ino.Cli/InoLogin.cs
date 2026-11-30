@@ -275,6 +275,66 @@ public static class InoLogin
 
     static void Store(ISecretStore store, string profile, Target target, Session s) => store.Write(Key(profile), new Credentials(Binding(target), s.RefreshToken));
 
+    /// <summary>
+    /// MCP/CLI P2.1: `ino mcp proxy`. A local stdio MCP server for clients that cannot sign in to Ino themselves (Claude Code, Claude Desktop,
+    /// Cursor): each JSON-RPC line goes to the tenant's remote MCP (/t/&lt;tenant&gt;/mcp) with this profile's Ino sign-in, refreshed when it is
+    /// about to expire (and once more after a 401). Answers go back line by line; notifications (202) get none. The token never reaches the client.
+    /// </summary>
+    public static async Task<int> McpProxyAsync(CliContext ctx, string profile, Target target, string? toolsets, TextReader input, TextWriter output, CancellationToken ct)
+    {
+        string? token = null;
+        var expires = DateTimeOffset.MinValue;
+        async Task<string> Token(bool force)
+        {
+            if (!force && token is not null && DateTimeOffset.UtcNow < expires) return token;
+            var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+            token = s.AccessToken;
+            expires = s.Claims["exp"] is JsonValue e && e.TryGetValue<long>(out var exp) ? DateTimeOffset.FromUnixTimeSeconds(exp).AddSeconds(-60) : DateTimeOffset.UtcNow.AddMinutes(5);
+            return token;
+        }
+        var url = new Uri(target.Issuer, $"/t/{target.Tenant}/mcp" + (string.IsNullOrEmpty(toolsets) ? "" : "?toolsets=" + Uri.EscapeDataString(toolsets)));
+        using var http = Http(ctx);
+        while (await input.ReadLineAsync(ct) is { } line)
+        {
+            if (line.Trim().Length == 0) continue;
+            JsonNode? id = null;
+            try { id = (JsonNode.Parse(line) as JsonObject)?["id"]?.DeepClone(); } catch (JsonException) { }
+            async Task<HttpResponseMessage> Send(bool force)
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(line, Encoding.UTF8, "application/json") };
+                req.Headers.Accept.ParseAdd("application/json, text/event-stream");
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", await Token(force));
+                return await http.SendAsync(req, ct);
+            }
+            string answer;
+            try
+            {
+                var res = await Send(false);
+                if (res.StatusCode == HttpStatusCode.Unauthorized) { res.Dispose(); res = await Send(true); }
+                using (res)
+                {
+                    if (res.StatusCode == HttpStatusCode.Accepted && id is null) continue;
+                    var text = await res.Content.ReadAsStringAsync(ct);
+                    JsonNode? parsed = null;
+                    try { parsed = JsonNode.Parse(text); } catch (JsonException) { }
+                    answer = parsed is JsonObject o && o["jsonrpc"] is not null ? o.ToJsonString()
+                        : Error(id, res.StatusCode == HttpStatusCode.NotFound ? "The remote MCP is not open for this tenant (it is off on live tenants unless your firm turns it on)."
+                            : (parsed as JsonObject)?["error_description"] is JsonValue d && d.TryGetValue<string>(out var desc) ? desc : $"Ino answered {(int)res.StatusCode}.");
+                }
+            }
+            catch (Exception e) when (e is CliException or HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                answer = Error(id, e.Message);
+            }
+            if (id is null) continue;          // a notification never gets an answer, not even an error
+            await output.WriteLineAsync(answer);
+            await output.FlushAsync(ct);
+        }
+        return ExitCodes.Ok;
+
+        static string Error(JsonNode? id, string message) => new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = new JsonObject { ["code"] = -32000, ["message"] = message } }.ToJsonString();
+    }
+
     static HttpClient Http(CliContext ctx) => new(ctx.AuthHandler ?? new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: ctx.AuthHandler is null)
         { Timeout = TimeSpan.FromSeconds(30) };
 
