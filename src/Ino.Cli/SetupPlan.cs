@@ -687,7 +687,10 @@ public static class SetupPlan
             if (t.TryGetValue(code, out var o)) { Fields("channels", code, m, o, types, r, new HashSet<string> { "code" }); r.Matched["channels|" + code] = (m, o); }
             else { r.Changes.Add(new Change("channels", code, null, "add", null, null)); r.FolderRows["channels|" + code] = m; }
         }
-        foreach (var code in t.Keys.Where(c => !f.ContainsKey(c))) r.Changes.Add(new Change("channels", code, null, "reset", null, "defaults"));
+        // A channel the folder leaves out goes back to the defaults; one that has only defaults already is no change (E2E TR re-test note).
+        foreach (var code in t.Keys.Where(c => !f.ContainsKey(c)))
+            if (t[code].Where(kv => kv.Key != "code").Any(kv => kv.Value is not null))
+                r.Changes.Add(new Change("channels", code, null, "reset", null, "defaults"));
     }
 
     // ------------------------------------------------------------------ P1.4c: channels and webhooks for `ino apply`

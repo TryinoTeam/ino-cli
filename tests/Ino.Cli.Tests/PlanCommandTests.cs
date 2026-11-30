@@ -275,4 +275,16 @@ public class PlanCommandTests
         Assert.Equal(ExitCodes.Ok, code);
         Assert.DoesNotContain("Problems", output);
     }
+
+    [Fact]
+    public async Task A_channel_with_only_defaults_left_out_of_the_folder_is_no_change()      // E2E TR re-test note
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        f.Export["channels"]!.AsArray().Add(JsonNode.Parse("""{"code":"MODERN_ECOM","backdateDays":null,"walletPercent":null,"walletCap":null}"""));
+        var (code, output, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.DoesNotContain("MODERN_ECOM", output);
+        Assert.Contains("No changes.", output);
+    }
 }

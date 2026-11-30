@@ -1229,7 +1229,10 @@ public static class Commands
                     // The program part is done: say so with the tiers' refusal instead of losing it (review P1.4b K7).
                     throw new CliException(e.ExitCode, e.Code, $"Program: {applied} change(s) applied. Tiers: {e.Message}", e.Hint);
                 }
-                applied += result["applied"]?.GetValue<int>() ?? 0;
+                // The engine counts rows; the person saw lines (one per changed field), so a finished apply counts the lines (E2E TR re-test note).
+                applied += result["failedAt"]?.ToString() is { Length: > 0 } || result["applied"]?.GetValue<int>() != tierOps.Count
+                    ? result["applied"]?.GetValue<int>() ?? 0
+                    : tierOps.Sum(o => o.Op == "change" ? Math.Max(1, o.Values.Count) : 1);
                 foreach (var n in (result["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
                 tierResult = result;
                 if (result["failedAt"]?.ToString() is { Length: > 0 } at)
