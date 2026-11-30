@@ -444,12 +444,19 @@ public static class SetupPlan
         string? V(string f) => values.GetValueOrDefault(f) is Scalar { Text: { Length: > 0 } t } ? t : null;
         bool Changing(string f) => r.Changes.Any(c => c.Section == "program" && c.Field == f);
         var mode = V("expirymode");
-        if (V("defaultpointvaliddays") is not null && mode != "DAYS_AFTER_EARN" && Changing("defaultpointvaliddays"))
-            r.Problems.Add($"program.defaultpointvaliddays needs expirymode: DAYS_AFTER_EARN (it is {mode ?? "empty: points never expire"}).");
-        if (V("expiryyearendmonths") is not null && mode != "END_OF_YEAR" && Changing("expiryyearendmonths"))
-            r.Problems.Add($"program.expiryyearendmonths needs expirymode: END_OF_YEAR (it is {mode ?? "empty: points never expire"}).");
-        if (mode == "NEVER" && V("expirynotifyenabled") == "true" && Changing("expirynotifyenabled"))
-            r.Problems.Add("program.expirynotifyenabled cannot be on with expirymode: NEVER (no point expires).");
+        var modeChanges = Changing("expirymode");
+        // E2E TR re-test 19: when the mode changes, apply clears the fields the new mode does not use. Asking to empty them in the folder keeps the plan
+        // and the apply the same (and the next plan clean).
+        void Unused(string field, string needs, bool unused)
+        {
+            if (!unused || !(Changing(field) || modeChanges)) return;
+            r.Problems.Add($"program.{field} needs expirymode: {needs} (it is {mode ?? "empty: points never expire"}). " +
+                (Changing(field) ? "Set the mode, or remove the field." : "Empty it in the folder; apply would clear it when the mode changes."));
+        }
+        Unused("defaultpointvaliddays", "DAYS_AFTER_EARN", V("defaultpointvaliddays") is not null && mode != "DAYS_AFTER_EARN");
+        Unused("expiryyearendmonths", "END_OF_YEAR", V("expiryyearendmonths") is not null && mode != "END_OF_YEAR");
+        if (mode == "NEVER" && V("expirynotifyenabled") == "true" && (Changing("expirynotifyenabled") || modeChanges))
+            r.Problems.Add("program.expirynotifyenabled cannot be on with expirymode: NEVER (no point expires). Set it to false.");
     }
 
     static void TierPlan(Dictionary<string, object?> doc, Dictionary<string, object?> folderSections, JsonObject target, JsonObject types, Result r)

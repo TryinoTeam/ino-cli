@@ -291,7 +291,7 @@ public class DoctorAndDocsTests
         var (rc, read, _) = await h.Run("docs", "read", "Program settings (program/program.yaml)");
         Assert.Equal(0, rc);
         Assert.Contains("DAYS_AFTER_EARN", read);
-        foreach (var heading in new[] { "Tiers (program/tiers.yaml)", "Channel settings (channels/settings.yaml)", "Webhooks (webhooks/webhooks.yaml)" })
+        foreach (var heading in new[] { "Setup folder (ino.yaml)", "Tiers (program/tiers.yaml)", "Channel settings (channels/settings.yaml)", "Webhooks (webhooks/webhooks.yaml)" })
             Assert.NotNull(Docs.Section(null, heading));
     }
 }

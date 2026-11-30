@@ -146,20 +146,44 @@ public sealed class AgentSetup(string home, string workingDir, Func<string, stri
     SetupStep RegisterClaudeCode(JsonObject entry, bool dryRun, string? warning)
     {
         var json = entry.ToJsonString();
-        var shown = $"claude mcp add-json --scope user ino '{json}'";
         var claude = FindClaude();
+        var shown = $"{(claude is null or "claude" ? "claude" : $"'{claude}'")} mcp add-json --scope user ino '{json}'";
+        // E2E TR re-test 1: the same entry from an earlier run is "unchanged" (claude refuses to add a name twice); another one is replaced.
+        var existing = ExistingClaudeEntry();
+        if (existing is not null && Same(existing, entry)) return new SetupStep("mcp-server", "claude (user scope)", "already registered", false);
+        var replaces = existing is null ? "" : "replaces the existing ino entry: ";
         if (dryRun)
             return claude is null
-                ? new SetupStep("mcp-server", "claude (user scope)", $"claude was not found on PATH or in the Claude app; the real run will ask you to run: {shown}", true, Failed: true)
-                : new SetupStep("mcp-server", "claude (user scope)", $"{(claude == "claude" ? "" : claude + " ")}{shown}", true);
+                ? new SetupStep("mcp-server", "claude (user scope)", $"{replaces}claude was not found on PATH or in the Claude app; the real run will ask you to run: {shown}", true, Failed: true)
+                : new SetupStep("mcp-server", "claude (user scope)", replaces + shown, true);
         int code;
-        try { code = exec(claude ?? "claude", ["mcp", "add-json", "--scope", "user", "ino", json]); }
+        try
+        {
+            if (existing is not null) exec(claude ?? "claude", ["mcp", "remove", "--scope", "user", "ino"]);
+            code = exec(claude ?? "claude", ["mcp", "add-json", "--scope", "user", "ino", json]);
+        }
         catch (System.ComponentModel.Win32Exception)
         { return new SetupStep("mcp-server", "claude (user scope)", $"NOT registered: the claude command was not found. Run this yourself, then restart Claude Code: {shown}", false, Failed: true); }
         if (code != 0)
-            return new SetupStep("mcp-server", "claude (user scope)", $"NOT registered: `claude mcp add-json` failed ({code}). If an ino server exists already, run `claude mcp remove --scope user ino`, then run setup again.", false, Failed: true);
+            return new SetupStep("mcp-server", "claude (user scope)", $"NOT registered: `claude mcp add-json` failed ({code}). Run `claude mcp remove --scope user ino`, then run setup again.", false, Failed: true);
         return new SetupStep("mcp-server", "claude (user scope)", "restart Claude Code" + (warning is null ? "" : $"; note: {warning}"), true);
     }
+
+    /// <summary>The user-scope "ino" server Claude Code keeps in ~/.claude.json, or null (no file, no entry, unreadable).</summary>
+    JsonObject? ExistingClaudeEntry()
+    {
+        try
+        {
+            var path = Path.Combine(home, ".claude.json");
+            if (!File.Exists(path) || new FileInfo(path).Length > 64 * 1024 * 1024) return null;
+            using var stream = File.OpenRead(path);
+            return (JsonNode.Parse(stream, documentOptions: new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip }) as JsonObject)?["mcpServers"]?["ino"] as JsonObject;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return null; }
+    }
+
+    static bool Same(JsonObject existing, JsonObject entry) =>
+        existing["command"]?.ToJsonString() == entry["command"]?.ToJsonString() && existing["args"]?.ToJsonString() == entry["args"]?.ToJsonString();
 
     /// <summary>"claude" when it is on PATH; else the newest copy Claude Code's installers or the Claude desktop app keep; else null.</summary>
     string? FindClaude()

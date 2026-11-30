@@ -237,7 +237,8 @@ public class PlanCommandTests
             @"(?m)^  (defaultpointvaliddays|currencycode):.*$", m => m.Groups[1].Value == "currencycode" ? "  currencycode: TRY" : "  defaultpointvaliddays: 365"));
 
         var (code, output, err) = await h.Run("--profile", "dev", "plan", dir);
-        Assert.True(code == ExitCodes.Ok, err);
+        Assert.True(code == ExitCodes.Business, err);                // problems fail the plan (re-test 9)
+        Assert.Contains("program: 3 change(s) (1 of them in Power Apps)", output);
         Assert.Contains("✗ program.roundingmode: 'HALFUP' is not an option. Options: BANKERS, HALF_UP, UP, DOWN.", output);
         Assert.Contains("✗ program.defaultpointvaliddays needs expirymode: DAYS_AFTER_EARN (it is empty: points never expire).", output);
         Assert.Contains("Change in Power Apps → Ino Loyalty → Program Settings", output);
@@ -246,5 +247,32 @@ public class PlanCommandTests
         (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
         Assert.Equal(ExitCodes.Usage, code);
         Assert.Contains("Fix the folder first", err + output);
+    }
+
+    [Fact]
+    public async Task A_mode_change_asks_to_empty_the_field_the_new_mode_clears()      // E2E TR re-test 19
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        foreach (var (k, t) in new[] { ("expirymode", "Picklist"), ("defaultpointvaliddays", "Integer"), ("expiryyearendmonths", "Integer") })
+            f.Export["fieldTypes"]!["program"]![k] = t;
+        f.Export["program"]!["values"]!["expirymode"] = "END_OF_YEAR";
+        f.Export["program"]!["values"]!["defaultpointvaliddays"] = null;
+        f.Export["program"]!["values"]!["expiryyearendmonths"] = 0;
+        File.Delete(Path.Combine(dir, "program/program.yaml"));
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "init", dir, "--force")).Code);
+        var yaml = Path.Combine(dir, "program/program.yaml");
+        File.WriteAllText(yaml, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(yaml), @"(?m)^  (expirymode|defaultpointvaliddays):.*$",
+            m => m.Groups[1].Value == "expirymode" ? "  expirymode: DAYS_AFTER_EARN" : "  defaultpointvaliddays: 365"));
+
+        var (code, output, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Equal(ExitCodes.Business, code);
+        Assert.Contains("✗ program.expiryyearendmonths needs expirymode: END_OF_YEAR (it is DAYS_AFTER_EARN). Empty it in the folder", output);
+        Assert.DoesNotContain("✗ program.defaultpointvaliddays", output);
+
+        File.WriteAllText(yaml, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(yaml), @"(?m)^  expiryyearendmonths:.*$", "  expiryyearendmonths:"));
+        (code, output, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.DoesNotContain("Problems", output);
     }
 }

@@ -4,7 +4,7 @@
 
 ## Install
 
-- **macOS and Linux (Homebrew):** `brew install tryinoteam/tap/ino`
+- **macOS and Linux (Homebrew):** `brew install tryinoteam/tap/ino`; to update, `brew update && brew upgrade tryinoteam/tap/ino`
 - **Any platform:** download the archive for your platform from [Releases](https://github.com/TryinoTeam/ino-cli/releases), check it against `SHA256SUMS`, and put `ino` (or `ino.exe`) on your PATH.
 
 The macOS build is not notarized yet; if macOS blocks it, run `xattr -d com.apple.quarantine ./ino` once. Windows builds are not signed yet.

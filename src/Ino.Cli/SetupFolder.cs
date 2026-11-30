@@ -60,7 +60,7 @@ public static partial class SetupFolder
         {
             "Program settings" => "Program settings (program/program.yaml)", "Tiers and tier benefits" => "Tiers (program/tiers.yaml)",
             "Channel settings" => "Channel settings (channels/settings.yaml)", "Webhook endpoints (console)" => "Webhooks (webhooks/webhooks.yaml)",
-            _ => "Setup folder",
+            _ => "Setup folder (ino.yaml)",
         };
         var written = new List<string>();
         void Put(string rel, string what, object? body)
@@ -134,7 +134,7 @@ public static partial class SetupFolder
     public static string? Label(string? field) => field switch
     {
         "pointvalue" => "value of 1 point", "currencycode" => "currency", "currencysymbol" => "currency symbol",
-        "defaultpointvaliddays" => "days a point stays valid (with DAYS_AFTER_EARN)", "expirymode" => "when points expire",
+        "defaultpointvaliddays" => "days a point stays valid, with DAYS_AFTER_EARN", "expirymode" => "when points expire",
         "expiryyearendmonths" => "extra months after year end", "expirynotifyenabled" => "notice before expiry", "expirynotifydays" => "days of notice before expiry",
         "maxredeempercent" => "largest share of an order points may pay, %", "maxdiscountpercent" => "limit on all campaign discounts together, %",
         "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points for joining",

@@ -1026,7 +1026,8 @@ public static class Commands
                 foreach (var c in plan.ByEnvironment) sb.AppendLine(Line(c));
             }
             sb.AppendLine("Summary:");      // apart from the change lines above (E2E TR finding 6)
-            foreach (var (section, state) in plan.Sections) sb.AppendLine($"  {Safe(section)}: {Safe(state)}");
+            foreach (var (section, state) in plan.Sections)
+                sb.AppendLine($"  {Safe(section)}: {Safe(state)}" + (section == "program" && powerApps.Count > 0 ? $" ({powerApps.Count} of them in Power Apps)" : ""));
             foreach (var w in plan.Warnings) sb.AppendLine("! " + Safe(w));
             var toApply = plan.Changes.Count - powerApps.Count;
             sb.Append(plan.Changes.Count == 0 ? "No changes." : $"{toApply} change(s) to apply{(powerApps.Count > 0 ? $", {powerApps.Count} to make in Power Apps" : "")}. Nothing was changed.");
@@ -1038,6 +1039,7 @@ public static class Commands
                 ["byEnvironment"] = new JsonArray(plan.ByEnvironment.Select(c => (JsonNode)Row(c)).ToArray()),
                 ["warnings"] = new JsonArray(plan.Warnings.Select(w => (JsonNode)w).ToArray()),
             }, sb.ToString());
+            if (plan.Problems.Count > 0) exit = ExitCodes.Business;      // a plan `ino apply` would refuse fails a CI step (E2E TR re-test 9)
         });
         root.Subcommands.Add(planCmd);
 
@@ -1127,7 +1129,7 @@ public static class Commands
                 foreach (var op in tierOps)
                     if (op.Op == "change")
                         foreach (var f in op.Values.Select(kv => kv.Key))
-                            ctx.Out.WriteLine($"  ~ {Safe(op.Label)}.{Safe(f)}: {Safe(op.Expected[f]?.ToJsonString() ?? "(empty)")} → {Safe(op.Values[f]?.ToJsonString() ?? "(empty)")}");
+                            ctx.Out.WriteLine($"  ~ {Safe(op.Label)}.{Safe(f)}: {Safe(op.Expected[f]?.ToJsonString(Readable) ?? "(empty)")} → {Safe(op.Values[f]?.ToJsonString(Readable) ?? "(empty)")}");
                     else ctx.Out.WriteLine(op.Op switch
                     {
                         "add" => $"  + {Safe(op.Label)} (add)",
@@ -1136,11 +1138,11 @@ public static class Commands
                     });
                 foreach (var op in channelOps)
                     foreach (var (f, v) in op["values"]!.AsObject())
-                        ctx.Out.WriteLine($"  ~ channels {Safe(op["channel"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString() ?? "(default)")} → {Safe(v?.ToJsonString() ?? "(default)")}");
+                        ctx.Out.WriteLine($"  ~ channels {Safe(op["channel"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString(Readable) ?? "(default)")} → {Safe(v?.ToJsonString(Readable) ?? "(default)")}");
                 foreach (var op in webhookOps)
                     if (op["op"]!.ToString() == "add") ctx.Out.WriteLine($"  + webhooks {Safe(op["label"])} (new endpoint; a signing secret is issued)");
                     else foreach (var (f, v) in op["values"]!.AsObject())
-                        ctx.Out.WriteLine($"  ~ webhooks {Safe(op["label"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString() ?? "(empty)")} → {Safe(v?.ToJsonString() ?? "(empty)")}");
+                        ctx.Out.WriteLine($"  ~ webhooks {Safe(op["label"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString(Readable) ?? "(empty)")} → {Safe(v?.ToJsonString(Readable) ?? "(empty)")}");
             }
             JsonObject TierBody()
             {
@@ -2499,6 +2501,9 @@ public static class Commands
         foreach (var n in r["notes"] as JsonArray ?? []) sb.AppendLine("! " + Safe(n));
         return sb.ToString();
     }
+
+    /// <summary>JSON as people read it in `ino apply`'s list: quotes and non-ASCII letters as they are, not \u escapes (E2E TR re-test 20).</summary>
+    static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>Text from the engine that callers or firm admins wrote (paths, channels, errors): control characters never reach the terminal (review MC1 1).</summary>
     internal static string Safe(JsonNode? n) => n is null ? "" : new string(n.ToString().Select(c => char.IsControl(c) ? '?' : c).ToArray());

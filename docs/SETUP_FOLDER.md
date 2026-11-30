@@ -1,8 +1,11 @@
 # Setup folder
 
+## Setup folder (ino.yaml)
+
 `ino init <folder>` writes a firm's setup as files; you edit them, `ino plan <folder>` shows the difference to a firm and `ino apply <folder>`
 makes it. This document explains every field. Empty means "not set" (the engine's default applies). Choice fields take the option names below,
-in capitals. Percentages are 0–100. Amounts are in the program's currency (`currencycode`).
+in capitals. Percentages are 0–100. Amounts are in the program's currency (`currencycode`). `ino.yaml` says which firm the folder was
+written from, which sections it manages, and the catalogue codes the files refer to; `ino plan` reads it and you rarely change it.
 
 ## Program settings (program/program.yaml)
 

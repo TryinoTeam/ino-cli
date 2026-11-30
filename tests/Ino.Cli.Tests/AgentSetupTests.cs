@@ -112,6 +112,25 @@ public class AgentSetupTests
     }
 
     [Fact]
+    public void Claude_code_with_the_same_entry_already_registered_is_unchanged_and_another_is_replaced()     // E2E TR re-test 1
+    {
+        var dir = Temp("ino-proj");
+        var calls = new List<string>();
+        var s = new AgentSetup(dir, dir, (f, a) => { calls.Add(string.Join(' ', a.Take(2))); return 0; });
+        var entry = s.ServerEntry("dev", false, out _, remote: true);
+        File.WriteAllText(Path.Combine(dir, ".claude.json"), new JsonObject { ["mcpServers"] = new JsonObject { ["ino"] = entry.DeepClone() } }.ToJsonString());
+        var same = s.RegisterServer("claude-code", "dev", dryRun: false, remote: true);
+        Assert.False(same.Changed || same.Failed);
+        Assert.Empty(calls);
+
+        var dry = s.RegisterServer("claude-code", "other", dryRun: true, remote: true);
+        Assert.StartsWith("replaces the existing ino entry", dry.Detail);
+        Assert.DoesNotContain("claude claude", dry.Detail);
+        s.RegisterServer("claude-code", "other", dryRun: false, remote: true);
+        Assert.Equal(["mcp remove", "mcp add-json"], calls);
+    }
+
+    [Fact]
     public void Claude_code_failing_add_json_is_a_failed_step_not_an_exception()
     {
         var dir = Temp("ino-proj");
