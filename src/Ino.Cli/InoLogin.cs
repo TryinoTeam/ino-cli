@@ -119,6 +119,17 @@ public static class InoLogin
         return saved;
     }
 
+    /// <summary>Whether this profile has a stored sign-in for its own address (no network call; the sign-in may still have ended at Ino).</summary>
+    public static bool HasSignIn(CliContext ctx, string profile)
+    {
+        try
+        {
+            var (_, prof, store) = ctx.Profiles.ResolveForLogin(profile);
+            return Saved(store, profile, TargetOf(prof.BaseUrl)) is not null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { return false; }      // keychain or address trouble: just say "run ino login"
+    }
+
     /// <summary>A fresh access token from the stored refresh token (rotated and stored again), under a file lock shared by every ino process.</summary>
     public static async Task<Session?> RefreshAsync(CliContext ctx, string profile, Target target, CancellationToken ct)
     {

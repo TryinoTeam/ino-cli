@@ -99,6 +99,28 @@ public class AgentSetupTests
     }
 
     [Fact]
+    public void Claude_code_without_the_claude_command_fails_the_step_and_shows_the_command_instead_of_stopping()
+    {
+        var dir = Temp("ino-proj");
+        var s = new AgentSetup(dir, dir, (_, _) => throw new System.ComponentModel.Win32Exception(2));
+        var step = s.RegisterServer("claude-code", "dev", dryRun: false, remote: true);
+        Assert.True(step.Failed);
+        Assert.False(step.Changed);
+        Assert.Contains("claude mcp add-json --scope user ino", step.Detail);
+        Assert.NotEmpty(s.InstallSkills("local", dryRun: false));      // the skills still go in (E2E TR finding 1)
+        Assert.True(File.Exists(Path.Combine(dir, ".claude", "skills", "ino-setup", "SKILL.md")));
+    }
+
+    [Fact]
+    public void Claude_code_failing_add_json_is_a_failed_step_not_an_exception()
+    {
+        var dir = Temp("ino-proj");
+        var step = new AgentSetup(dir, dir, (_, _) => 1).RegisterServer("claude-code", "dev", dryRun: false);
+        Assert.True(step.Failed);
+        Assert.Contains("claude mcp remove --scope user ino", step.Detail);
+    }
+
+    [Fact]
     public void Vscode_shape_project_root_and_skills_with_front_matter()
     {
         var proj = Temp("ino-proj");

@@ -172,6 +172,7 @@ public static class Commands
             Write(ctx, pr.GetValue(json), new JsonObject { ["doc"] = s.Doc, ["heading"] = s.Heading, ["text"] = s.Text }, s.Text);
             return Task.CompletedTask;
         });
+        open.Aliases.Add("read");      // the MCP tool is ino_docs_read (E2E TR finding 8)
         docs.Subcommands.Add(search); docs.Subcommands.Add(open);
         root.Subcommands.Add(docs);
 
@@ -994,28 +995,44 @@ public static class Commands
             if (target["environment"]?.ToString() == "live") sb.AppendLine("! The target is a LIVE firm.");
             static string Line(SetupPlan.Change c) => c.Action switch
             {
-                "change" => $"  ~ {(c.Key.Length > 0 ? Safe(c.Key) + "." : "")}{Safe(c.Field)}: {c.From} → {c.To}",
+                "change" => $"  ~ {(c.Key.Length > 0 ? Safe(c.Key) + "." : "")}{Safe(c.Field)}{(c.Section == "program" && SetupFolder.Label(c.Field) is { } l ? $" ({l})" : "")}: {c.From} → {c.To}",
                 "add" => $"  + {Safe(c.Key)}",
                 "remove" => $"  - {Safe(c.Key)}",
                 "reactivate" => $"  ↻ {Safe(c.Key)} (inactive in the firm: reactivate)",
                 _ => $"  {c.Action} {Safe(c.Key)}",
             };
-            foreach (var group in plan.Changes.GroupBy(c => c.Section))
+            // E2E TR finding 10: program fields `ino apply` does not write are shown apart, with where to change them.
+            var applicableProgram = (target["applicable"]?["program"] as JsonArray)?.Select(n => n?.ToString() ?? "").ToHashSet(StringComparer.Ordinal);
+            bool InPowerApps(SetupPlan.Change c) => c.Section == "program" && c.Field is not null && applicableProgram?.Contains(c.Field) == false;
+            foreach (var group in plan.Changes.Where(c => !InPowerApps(c)).GroupBy(c => c.Section))
             {
                 sb.AppendLine(group.Key + ":");
                 foreach (var c in group) sb.AppendLine(Line(c));
+            }
+            var powerApps = plan.Changes.Where(InPowerApps).ToList();
+            if (powerApps.Count > 0)
+            {
+                sb.AppendLine("Change in Power Apps → Ino Loyalty → Program Settings (`ino apply` does not write these):");
+                foreach (var c in powerApps) sb.AppendLine(Line(c));
+            }
+            if (plan.Problems.Count > 0)
+            {
+                sb.AppendLine("Problems (`ino apply` would refuse; fix the folder first):");
+                foreach (var p in plan.Problems) sb.AppendLine("  ✗ " + Safe(p));
             }
             if (plan.ByEnvironment.Count > 0)
             {
                 sb.AppendLine("Differs by environment (not counted; --include-environment to count):");
                 foreach (var c in plan.ByEnvironment) sb.AppendLine(Line(c));
             }
+            sb.AppendLine("Summary:");      // apart from the change lines above (E2E TR finding 6)
             foreach (var (section, state) in plan.Sections) sb.AppendLine($"  {Safe(section)}: {Safe(state)}");
             foreach (var w in plan.Warnings) sb.AppendLine("! " + Safe(w));
-            sb.Append(plan.Changes.Count == 0 ? "No changes." : $"{plan.Changes.Count} change(s). Nothing was changed.");
+            var toApply = plan.Changes.Count - powerApps.Count;
+            sb.Append(plan.Changes.Count == 0 ? "No changes." : $"{toApply} change(s) to apply{(powerApps.Count > 0 ? $", {powerApps.Count} to make in Power Apps" : "")}. Nothing was changed.");
             Write(ctx, pr.GetValue(json), new JsonObject
             {
-                ["source"] = plan.Source, ["target"] = plan.Target,
+                ["source"] = plan.Source, ["target"] = plan.Target, ["problems"] = new JsonArray(plan.Problems.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray()),
                 ["sections"] = new JsonObject(plan.Sections.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)JsonValue.Create(kv.Value)))),
                 ["changes"] = new JsonArray(plan.Changes.Select(c => (JsonNode)Row(c)).ToArray()),
                 ["byEnvironment"] = new JsonArray(plan.ByEnvironment.Select(c => (JsonNode)Row(c)).ToArray()),
@@ -1054,6 +1071,8 @@ public static class Commands
             string? confirmed = null;          // set only from what the person typed (or --confirm), never filled in for them (review P1.4d K7)
             void Mark(JsonObject b) { if (promote) { b["promote"] = true; if (confirmed is not null) b["confirm"] = confirmed; } }
             var plan = SetupPlan.Build(dir, target, otherFirm: promote, includeEnvironment: false);
+            if (plan.Problems.Count > 0)
+                throw new CliException(ExitCodes.Usage, "PLAN_PROBLEMS", "Nothing was changed. Fix the folder first:\n  " + string.Join("\n  ", plan.Problems.Select(p => Safe(p))));
             var program = SetupPlan.ProgramChanges(dir, target, plan);
             var (tierOps, tierElsewhere) = SetupPlan.TierChanges(target, plan);
             var (channelOps, channelElsewhere) = SetupPlan.ChannelChanges(plan);
@@ -1102,7 +1121,9 @@ public static class Commands
             {
                 ctx.Out.WriteLine($"Apply to {Safe(target["tenant"])} ({Safe(target["environment"])}):");
                 foreach (var c in plan.Changes.Where(c => c.Section == "program" && program?.Values.ContainsKey(c.Field!) == true))
-                    ctx.Out.WriteLine($"  ~ {Safe(c.Field)}: {c.From} → {c.To}");
+                    ctx.Out.WriteLine($"  ~ {Safe(c.Field)}{(SetupFolder.Label(c.Field) is { } l ? $" ({l})" : "")}: {c.From} → {c.To}");
+                if (program?.Elsewhere is { Count: > 0 } notHere)      // said before the question, not only after a successful apply (E2E TR finding 10)
+                    ctx.Out.WriteLine($"! Not written by `ino apply`; change in Power Apps → Program Settings: {string.Join(", ", notHere)}.");
                 foreach (var op in tierOps)
                     if (op.Op == "change")
                         foreach (var f in op.Values.Select(kv => kv.Key))
@@ -1143,10 +1164,14 @@ public static class Commands
                 if (impact?["impactful"]?.GetValue<bool>() == true)
                 {
                     if (!pr.GetValue(json)) ctx.Out.Write(ImpactText(impact["impact"] as JsonObject));
-                    if (!pr.GetValue(applyImpact))
+                    // E2E TR finding 13: a preview in which nobody moves and no voucher goes out needs no extra flag. The engine still binds the
+                    // apply to this preview's hash, so a firm that changed since is refused and previewed again.
+                    if (!pr.GetValue(applyImpact) && !NoEffect(impact["impact"] as JsonObject))
                     {
                         Write(ctx, pr.GetValue(json), new JsonObject { ["applied"] = 0, ["preview"] = impact.DeepClone() },
-                            "Nothing was changed. These tier changes can move members or issue vouchers (the preview above says how many now): run again with --allow-member-impact to apply them.");
+                            (impact["impact"]?["engineOn"] is JsonValue eo && eo.TryGetValue<bool>(out var engineOn) && !engineOn
+                                ? "Nothing was changed. The tier engine is off, so nobody moves today; once it is switched on, these tiers decide who moves and which vouchers go out. Run again with --allow-member-impact to apply them."
+                                : "Nothing was changed. These tier changes can move members or issue vouchers (the preview above says how many now): run again with --allow-member-impact to apply them."));
                         exit = ExitCodes.Business;
                         return;
                     }
@@ -2326,10 +2351,14 @@ public static class Commands
             Write(ctx, pr.GetValue(json), new JsonObject
             {
                 ["dryRun"] = pr.GetValue(dryRun), ["client"] = c, ["profile"] = name,
-                ["steps"] = new JsonArray(steps.Select(x => (JsonNode)new JsonObject { ["kind"] = x.Kind, ["target"] = x.Target, ["detail"] = x.Detail, ["changed"] = x.Changed }).ToArray()),
-            }, string.Join("\n", steps.Select(x => $"{(x.Changed ? verb : "unchanged"),-13} {x.Kind,-10} {x.Target}" + (x.Kind == "mcp-server" ? $"\n              {x.Detail}" : "")))
-               + (remote ? $"\nThe client reaches your tenant's remote MCP (read tools) as you: run `ino login --profile {name}` first; the sign-in lasts 14 days."
+                ["steps"] = new JsonArray(steps.Select(x => (JsonNode)new JsonObject { ["kind"] = x.Kind, ["target"] = x.Target, ["detail"] = x.Detail, ["changed"] = x.Changed, ["failed"] = x.Failed }).ToArray()),
+            }, string.Join("\n", steps.Select(x => $"{(x.Failed ? (pr.GetValue(dryRun) ? "would fail" : "FAILED") : x.Changed ? verb : "unchanged"),-13} {x.Kind,-10} {x.Target}" + (x.Kind == "mcp-server" ? $"\n              {x.Detail}" : "")))
+               + (remote
+                   ? "\nThe client reaches your tenant's remote MCP as you: read tools, plus campaign and segment drafts (a TEMPLATE campaign or an inactive segment; an approver publishes them). "
+                     + (InoLogin.HasSignIn(ctx, name) ? $"Profile {name} is signed in; an unused sign-in ends after 14 days (`ino sessions`)." : $"Run `ino login --profile {name}` first; the sign-in lasts 14 days.")
                    : "\nWrites stay off. To allow them on a test profile: `ino profile set " + name + " --mcp-writes on`, then add --allow-writes to the server's args."));
+            if (steps.FirstOrDefault(x => x.Failed && !pr.GetValue(dryRun)) is { } failed)
+                throw new CliException(ExitCodes.Usage, "MCP_NOT_REGISTERED", "The Ino skills were installed, but the MCP server was not registered: " + failed.Detail);
             return Task.CompletedTask;
         });
         agent.Subcommands.Add(setup);
@@ -2441,6 +2470,15 @@ public static class Commands
         if (sum?["unknown"]?.GetValue<int>() is > 0 and var unknown) sb.Append($" {unknown} could not be read right now.");
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The preview moves no member, issues no voucher and finds nobody locked in a tier, with the tier engine on. With the engine off the preview is
+    /// empty by nature, yet these tiers decide who moves once it is switched on: that still needs --allow-member-impact (review of finding 13).
+    /// </summary>
+    internal static bool NoEffect(JsonObject? r) => r is not null && r["engineOn"] is JsonValue on && on.TryGetValue<bool>(out var isOn) && isOn
+        && (r["movements"] as JsonArray ?? []).All(m => m?["members"] is JsonValue v && v.TryGetValue<int>(out var n) && n == 0)
+        && (r["grants"] as JsonArray ?? []).All(g => g?["vouchers"] is JsonValue v && v.TryGetValue<int>(out var n) && n == 0)
+        && (r["locked"] as JsonArray ?? []).Count == 0;
 
     /// <summary>P1.4b-2: the tier preview as lines (counts only; no member names).</summary>
     internal static string ImpactText(JsonObject? r)

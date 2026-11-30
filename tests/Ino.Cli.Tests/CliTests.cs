@@ -280,6 +280,20 @@ public class DoctorAndDocsTests
         Assert.Contains("X-Nonce", output);
         Assert.NotNull(Docs.SectionFor("transaction.create"));
     }
+
+    [Fact]
+    public async Task Setup_folder_fields_are_documented_and_docs_read_is_open()      // E2E TR findings 4, 5, 8
+    {
+        using var h = new Harness();
+        var (code, output, _) = await h.Run("docs", "search", "maxredeempercent");
+        Assert.Equal(0, code);
+        Assert.Contains("SETUP_FOLDER.md", output);
+        var (rc, read, _) = await h.Run("docs", "read", "Program settings (program/program.yaml)");
+        Assert.Equal(0, rc);
+        Assert.Contains("DAYS_AFTER_EARN", read);
+        foreach (var heading in new[] { "Tiers (program/tiers.yaml)", "Channel settings (channels/settings.yaml)", "Webhooks (webhooks/webhooks.yaml)" })
+            Assert.NotNull(Docs.Section(null, heading));
+    }
 }
 
 public class DoctorExitTests

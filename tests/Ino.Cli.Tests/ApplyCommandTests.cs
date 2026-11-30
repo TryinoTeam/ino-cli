@@ -337,7 +337,7 @@ public class ApplyCommandTests
         // Answer "no": nothing is sent.
         var (no, noOut, _) = await h.RunWithInput("n\n", "--profile", "dev", "apply", dir);
         Assert.Equal(ExitCodes.Business, no);
-        Assert.Contains("~ pointvalue: 0.01 → 0.02", noOut);
+        Assert.Contains("~ pointvalue (value of 1 point): 0.01 → 0.02", noOut);
         Assert.Empty(posts);
 
         var (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
@@ -359,4 +359,15 @@ public class ApplyCommandTests
         Assert.Contains("test firms only", liveErr);
         Assert.Single(posts);
     }
+
+    [Theory]      // E2E TR finding 13: a preview with no effect needs no --allow-member-impact
+    [InlineData("""{"engineOn":true,"movements":[],"grants":[],"locked":[]}""", true)]
+    [InlineData("""{"engineOn":true,"movements":[{"action":"Upgrade","to":"GOLD","members":0}],"grants":[{"vouchers":0}],"locked":[]}""", true)]
+    [InlineData("""{"engineOn":false,"movements":[],"grants":[],"locked":[]}""", false)]      // off: the tiers decide later
+    [InlineData("""{"movements":[],"grants":[],"locked":[]}""", false)]                       // unknown: has effect
+    [InlineData("""{"movements":[{"action":"Upgrade","to":"GOLD","members":2}],"grants":[],"locked":[]}""", false)]
+    [InlineData("""{"movements":[],"grants":[{"vouchers":1}],"locked":[]}""", false)]
+    [InlineData("""{"movements":[],"grants":[],"locked":[{"tier":"GOLD","members":1}]}""", false)]
+    public void A_preview_without_effect_needs_no_flag(string report, bool none) =>
+        Assert.Equal(none, Commands.NoEffect(JsonNode.Parse(report) as JsonObject));
 }

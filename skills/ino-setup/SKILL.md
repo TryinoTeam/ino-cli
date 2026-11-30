@@ -14,12 +14,12 @@ Work on the **test firm** until everything passes. The live firm is changed only
 
 ## 2. Ask the business questions (do not guess)
 Ask the person, one topic at a time, and write down their answers:
-- **Program:** point value (for example 1 point = 0.01 USD), how long points stay valid, the largest share of a basket points may pay, rounding.
+- **Program:** point value in the firm's currency (`pointvalue`, `currencycode`), how long points stay valid (`expirymode` DAYS_AFTER_EARN with `defaultpointvaliddays`; an empty mode means points never expire), the largest share of an order points may pay (`maxredeempercent`; `maxdiscountpercent` is a different limit, on all campaign discounts together), rounding. `ino docs open Program settings` explains every field.
 - **Tiers:** names, how a member gets in (spend or orders in a window), grace days when a member falls below, what each tier gives (point multiplier, extra discount, vouchers on entry or every N days).
 - **Returns:** whether points earned on returned items come back.
 - **Channels:** which systems send sales (web shop, store tills through a central server), how many days late an offline sale may arrive, how much of a balance a till may spend offline.
 - **Webhooks:** which systems need events (CRM, marketing tool) and which events.
-Use English and USD in examples and test data, with fictional names.
+Use the firm's language and currency (the `currencycode` in `program.yaml`) in your answers, names and test data; test members get fictional names.
 
 ## 3. Write the folder, plan, apply
 - `ino init ino-setup` writes the firm's current setup as files (`program/program.yaml`, `program/tiers.yaml`, `channels/settings.yaml`, `webhooks/webhooks.yaml`). Edit those files; do not create other formats.

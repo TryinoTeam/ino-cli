@@ -78,6 +78,7 @@ public class PlanCommandTests
         Assert.Contains("No changes.", output);
         Assert.Contains("translations: not managed", output);
         Assert.Contains("webhooks: no change", output);
+        Assert.Contains("Summary:\n", output);
         Assert.DoesNotContain("https://", File.ReadAllText(Path.Combine(dir, "webhooks/webhooks.yaml")));
         // The same values written differently by the firm: trailing zeros, earn-rate order and case, rule spacing.
         f.Export["program"]!["values"]!["pointvalue"] = JsonValue.Create(0.0100m);
@@ -125,7 +126,7 @@ public class PlanCommandTests
         Assert.Contains(warnings, w => w.Contains("benefits could not be compared"));
 
         var (_, human, _) = await h.Run("--profile", "dev", "plan", dir);
-        Assert.Contains("~ pointvalue: 0.01 → 0.02", human);
+        Assert.Contains("~ pointvalue (value of 1 point): 0.01 → 0.02", human);
         Assert.Contains("Nothing was changed.", human);
     }
 
@@ -214,5 +215,36 @@ public class PlanCommandTests
         f.Export["tenant"] = "tabc1234";
         f.Export.Remove("fieldTypes");
         await Refused("too old");
+    }
+
+    [Fact]
+    public async Task Plan_shows_what_apply_would_refuse_and_what_belongs_in_Power_Apps()     // E2E TR findings 9-12
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        f.Export["fieldTypes"]!["program"]!["expirymode"] = "Picklist";
+        f.Export["fieldTypes"]!["program"]!["defaultpointvaliddays"] = "Integer";
+        f.Export["fieldTypes"]!["program"]!["currencycode"] = "String";
+        f.Export["program"]!["values"]!["expirymode"] = null;
+        f.Export["program"]!["values"]!["defaultpointvaliddays"] = null;
+        f.Export["program"]!["values"]!["currencycode"] = null;
+        f.Export["fieldOptions"] = JsonNode.Parse("""{"program":{"roundingmode":["BANKERS","HALF_UP","UP","DOWN"],"expirymode":["NEVER","DAYS_AFTER_EARN","END_OF_YEAR"]},"tier":{},"benefit":{"benefittype":["EARN_MULTIPLIER","VOUCHER"]}}""");
+        f.Export["applicable"] = JsonNode.Parse("""{"program":["pointvalue","roundingmode","expirymode","defaultpointvaliddays"],"tier":[],"benefit":[]}""");
+        File.Delete(Path.Combine(dir, "program/program.yaml"));
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "init", dir, "--force")).Code);
+        var yaml = Path.Combine(dir, "program/program.yaml");
+        File.WriteAllText(yaml, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(yaml).Replace("roundingmode: HALF_UP", "roundingmode: HALFUP"),
+            @"(?m)^  (defaultpointvaliddays|currencycode):.*$", m => m.Groups[1].Value == "currencycode" ? "  currencycode: TRY" : "  defaultpointvaliddays: 365"));
+
+        var (code, output, err) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Contains("✗ program.roundingmode: 'HALFUP' is not an option. Options: BANKERS, HALF_UP, UP, DOWN.", output);
+        Assert.Contains("✗ program.defaultpointvaliddays needs expirymode: DAYS_AFTER_EARN (it is empty: points never expire).", output);
+        Assert.Contains("Change in Power Apps → Ino Loyalty → Program Settings", output);
+        Assert.Matches(@"Program Settings[^\n]*\n  ~ currencycode", output);
+
+        (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("Fix the folder first", err + output);
     }
 }

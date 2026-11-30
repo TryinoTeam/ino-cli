@@ -52,8 +52,16 @@ public static partial class SetupFolder
         var sections = export["sections"] as JsonObject ?? [];
         bool Exported(string key) => sections[key]?["exported"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
         string Header(string what) =>
-            $"# {what} of {tenant} ({env}), written by `ino init`. No secrets.\n# Change it here, then `ino plan` shows the difference to a firm.\n";
+            $"# {what} of {tenant} ({env}), written by `ino init`. No secrets.\n# Change it here, then `ino plan` shows the difference to a firm.\n"
+            + $"# What each field means and takes: `ino docs open {DocHeading(what)}` (empty = not set).\n";
 
+        // E2E TR finding 4: each file names the section of SETUP_FOLDER.md that explains its fields.
+        static string DocHeading(string what) => what switch
+        {
+            "Program settings" => "Program settings (program/program.yaml)", "Tiers and tier benefits" => "Tiers (program/tiers.yaml)",
+            "Channel settings" => "Channel settings (channels/settings.yaml)", "Webhook endpoints (console)" => "Webhooks (webhooks/webhooks.yaml)",
+            _ => "Setup folder",
+        };
         var written = new List<string>();
         void Put(string rel, string what, object? body)
         {
@@ -117,5 +125,24 @@ public static partial class SetupFolder
             _ => v.ToJsonString(),
         },
         _ => n.ToJsonString(),
+    };
+
+    /// <summary>
+    /// E2E TR finding 6: a short meaning shown next to a program field in `ino plan` and `ino apply` (the raw key stays, it is what the file says).
+    /// The full list is SETUP_FOLDER.md (`ino docs open Program settings`).
+    /// </summary>
+    public static string? Label(string? field) => field switch
+    {
+        "pointvalue" => "value of 1 point", "currencycode" => "currency", "currencysymbol" => "currency symbol",
+        "defaultpointvaliddays" => "days a point stays valid (with DAYS_AFTER_EARN)", "expirymode" => "when points expire",
+        "expiryyearendmonths" => "extra months after year end", "expirynotifyenabled" => "notice before expiry", "expirynotifydays" => "days of notice before expiry",
+        "maxredeempercent" => "largest share of an order points may pay, %", "maxdiscountpercent" => "limit on all campaign discounts together, %",
+        "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points for joining",
+        "baseearnenabled" => "earn on every purchase", "earnpoints" => "points earned per amount", "earnperamount" => "amount that earns them",
+        "earnexcludedcategories" => "categories that earn nothing", "earnexcludedproducts" => "products that earn nothing", "earnrateoverrides" => "category earn rates",
+        "pointpendingdays" => "days before new points can be spent", "conflictmode" => "campaigns that cannot combine", "programstatus" => "program published",
+        "defaulttimezone" => "time zone", "shippingcost" => "average shipping cost (reports)", "returntemplate" => "return policy",
+        "tiersenabled" => "tiers on", "tierentrymode" => "tier of a new member", "tiergracedays" => "days a tier is kept after the rule fails",
+        _ => null,
     };
 }

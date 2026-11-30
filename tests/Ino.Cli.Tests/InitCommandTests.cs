@@ -50,6 +50,7 @@ public class InitCommandTests
         string Read(string rel) => File.ReadAllText(Path.Combine(dir, rel));
         var program = Read("program/program.yaml");
         Assert.StartsWith("# Program settings of tabc1234 (test), written by `ino init`. No secrets.", program);
+        Assert.Contains("`ino docs open Program settings (program/program.yaml)`", program);
         Assert.Contains("pointvalue: 0.01", program);
         Assert.Contains("maxredeempercent: \n", program.Replace("\r", ""));                       // empty stays empty
         Assert.Contains("currencycode: \"NO\"", program);                                           // not read as false by YAML 1.1

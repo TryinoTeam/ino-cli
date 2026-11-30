@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace Ino.Cli;
 
 /// <summary>One change `ino agent setup` makes (or would make with --dry-run).</summary>
-public sealed record SetupStep(string Kind, string Target, string Detail, bool Changed);
+public sealed record SetupStep(string Kind, string Target, string Detail, bool Changed, bool Failed = false);
 
 /// <summary>
 /// `ino agent setup`: registers `ino mcp serve` with an AI client and installs the Ino skills for Claude Code. Rules:
@@ -138,18 +138,49 @@ public sealed class AgentSetup(string home, string workingDir, Func<string, stri
         return new SetupStep("mcp-server", path, note + (warning is null ? "" : $"; note: {warning}"), changed);
     }
 
-    /// <summary>Claude Code: `claude mcp add-json --scope user`, so no machine-specific path lands in a project's committed .mcp.json.</summary>
+    /// <summary>
+    /// Claude Code: `claude mcp add-json --scope user`, so no machine-specific path lands in a project's committed .mcp.json. The claude command is
+    /// looked for on PATH, then where Claude Code's own installers and the Claude desktop app keep it (the app does not put it on PATH). When it is
+    /// nowhere, the step fails but the skills are still installed, and the command to run by hand is shown (E2E TR finding 1).
+    /// </summary>
     SetupStep RegisterClaudeCode(JsonObject entry, bool dryRun, string? warning)
     {
         var json = entry.ToJsonString();
         var shown = $"claude mcp add-json --scope user ino '{json}'";
-        if (dryRun) return new SetupStep("mcp-server", "claude (user scope)", shown, true);
+        var claude = FindClaude();
+        if (dryRun)
+            return claude is null
+                ? new SetupStep("mcp-server", "claude (user scope)", $"claude was not found on PATH or in the Claude app; the real run will ask you to run: {shown}", true, Failed: true)
+                : new SetupStep("mcp-server", "claude (user scope)", $"{(claude == "claude" ? "" : claude + " ")}{shown}", true);
         int code;
-        try { code = exec("claude", ["mcp", "add-json", "--scope", "user", "ino", json]); }
+        try { code = exec(claude ?? "claude", ["mcp", "add-json", "--scope", "user", "ino", json]); }
         catch (System.ComponentModel.Win32Exception)
-        { throw new CliException(ExitCodes.Usage, "NO_CLAUDE", $"The claude command is not on PATH. Run this yourself: {shown}"); }
-        if (code != 0) throw new CliException(ExitCodes.Business, "CLAUDE_FAILED", $"`claude mcp add-json` failed ({code}). If an ino server exists already, run `claude mcp remove --scope user ino` first.");
+        { return new SetupStep("mcp-server", "claude (user scope)", $"NOT registered: the claude command was not found. Run this yourself, then restart Claude Code: {shown}", false, Failed: true); }
+        if (code != 0)
+            return new SetupStep("mcp-server", "claude (user scope)", $"NOT registered: `claude mcp add-json` failed ({code}). If an ino server exists already, run `claude mcp remove --scope user ino`, then run setup again.", false, Failed: true);
         return new SetupStep("mcp-server", "claude (user scope)", "restart Claude Code" + (warning is null ? "" : $"; note: {warning}"), true);
+    }
+
+    /// <summary>"claude" when it is on PATH; else the newest copy Claude Code's installers or the Claude desktop app keep; else null.</summary>
+    string? FindClaude()
+    {
+        var names = OperatingSystem.IsWindows() ? new[] { "claude.exe", "claude.cmd" } : ["claude"];
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            if (names.Any(n => File.Exists(Path.Combine(dir, n)))) return "claude";
+        var fixedPlaces = new[] { Path.Combine(home, ".claude", "local", "claude"), Path.Combine(home, ".local", "bin", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude" };
+        if (fixedPlaces.FirstOrDefault(File.Exists) is { } found) return found;
+        if (!OperatingSystem.IsMacOS()) return null;
+        // The desktop app: ~/Library/Application Support/Claude/claude-code/<version>/…/claude.app/Contents/MacOS/claude
+        var app = Path.Combine(home, "Library", "Application Support", "Claude", "claude-code");
+        if (!Directory.Exists(app)) return null;
+        try
+        {
+            return Directory.EnumerateFiles(app, "claude", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 6, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })
+                .Where(f => f.EndsWith(Path.Combine("Contents", "MacOS", "claude"), StringComparison.Ordinal))
+                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     static int Run(string file, string[] args)

@@ -27,6 +27,8 @@ public static class SetupPlan
         public string Source = "", Target = "";
         public readonly List<Change> Changes = [], ByEnvironment = [];
         public readonly List<string> Warnings = [];
+        /// <summary>E2E TR finding 9: what `ino apply` would refuse (an option the firm does not have, a field the expiry mode does not use).</summary>
+        public readonly List<string> Problems = [];
         public readonly SortedDictionary<string, string> Sections = new(StringComparer.Ordinal);
         /// <summary>P1.4b: the rows the plan matched, for `ino apply` (tier code / benefit key → folder row and firm row).</summary>
         internal readonly Dictionary<string, (Dictionary<string, object?> Folder, JsonObject Firm)> Matched = new(StringComparer.Ordinal);
@@ -358,7 +360,17 @@ public static class SetupPlan
             var before = r.Changes.Count;
             switch (key)
             {
-                case "program": Program(doc, target["program"] as JsonObject, types["program"] as JsonObject ?? [], r, includeEnvironment); break;
+                case "program":
+                    Program(doc, target["program"] as JsonObject, types["program"] as JsonObject ?? [], r, includeEnvironment);
+                    if (doc.GetValueOrDefault("values") is Dictionary<string, object?> pv)
+                    {
+                        // Only what `ino apply` would send: changed fields it writes (an untouched or Power Apps-only field never blocks it).
+                        var writes = (target["applicable"]?["program"] as JsonArray)?.Select(n => n?.ToString() ?? "").ToHashSet(StringComparer.Ordinal);
+                        CheckOptions("program", pv, target["fieldOptions"]?["program"] as JsonObject, r,
+                            f => r.Changes.Any(c => c.Section == "program" && c.Field == f) && writes?.Contains(f) != false);
+                        CheckExpiry(pv, r);
+                    }
+                    break;
                 case "tiers": TierPlan(doc, folderSections, target, types, r); break;
                 case "channels": Channels(doc, target["channels"] as JsonArray ?? [], r); break;
                 case "webhooks": Webhooks(doc, target["webhooks"] as JsonArray ?? [], r); break;
@@ -416,8 +428,34 @@ public static class SetupPlan
                     r.Warnings.Add($"program.{Printable(c)} needs the firm's own credentials (SMS provider or wallet certificates) before it works.");
     }
 
+    /// <summary>A choice field whose folder value is not one of the firm's options (a number is an option the engine knows by value: left to it).</summary>
+    static void CheckOptions(string where, Dictionary<string, object?> row, JsonObject? options, Result r, Func<string, bool>? relevant = null)
+    {
+        if (options is null) return;      // an older engine sends no options
+        foreach (var (field, value) in row)
+            if (relevant?.Invoke(field) != false && options[field] is JsonArray opts && value is Scalar { Text: { Length: > 0 } text } && !int.TryParse(text, out _)
+                && !opts.Any(o => string.Equals(o?.ToString(), text, StringComparison.Ordinal)))
+                r.Problems.Add(Printable($"{where}.{field}: '{text}' is not an option. Options: {string.Join(", ", opts.Select(o => o?.ToString()))}."));
+    }
+
+    /// <summary>The engine's expiry rules (ConfigApply.Rules): a validity in days needs DAYS_AFTER_EARN, extra months need END_OF_YEAR.</summary>
+    static void CheckExpiry(Dictionary<string, object?> values, Result r)
+    {
+        string? V(string f) => values.GetValueOrDefault(f) is Scalar { Text: { Length: > 0 } t } ? t : null;
+        bool Changing(string f) => r.Changes.Any(c => c.Section == "program" && c.Field == f);
+        var mode = V("expirymode");
+        if (V("defaultpointvaliddays") is not null && mode != "DAYS_AFTER_EARN" && Changing("defaultpointvaliddays"))
+            r.Problems.Add($"program.defaultpointvaliddays needs expirymode: DAYS_AFTER_EARN (it is {mode ?? "empty: points never expire"}).");
+        if (V("expiryyearendmonths") is not null && mode != "END_OF_YEAR" && Changing("expiryyearendmonths"))
+            r.Problems.Add($"program.expiryyearendmonths needs expirymode: END_OF_YEAR (it is {mode ?? "empty: points never expire"}).");
+        if (mode == "NEVER" && V("expirynotifyenabled") == "true" && Changing("expirynotifyenabled"))
+            r.Problems.Add("program.expirynotifyenabled cannot be on with expirymode: NEVER (no point expires).");
+    }
+
     static void TierPlan(Dictionary<string, object?> doc, Dictionary<string, object?> folderSections, JsonObject target, JsonObject types, Result r)
     {
+        var tierOptions = target["fieldOptions"]?["tier"] as JsonObject;
+        var benefitOptions = target["fieldOptions"]?["benefit"] as JsonObject;
         var tierTypes = types["tier"] as JsonObject ?? [];
         string Code(string? c) => (c ?? "").Trim().ToUpperInvariant();
         if (Rows(doc, "tiers", SetupFolder.Tiers, r) is not { } tierRows) return;
@@ -426,6 +464,7 @@ public static class SetupPlan
         var inactive = (target["inactiveTierCodes"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").ToHashSet(StringComparer.Ordinal);
         foreach (var (code, f) in folder)
         {
+            CheckOptions($"tiers {code}", f, tierOptions, r, targetTiers.ContainsKey(code) ? field => r.Changes.Any(c => c.Section == "tiers" && c.Key == code && c.Field == field) : null);
             if (targetTiers.TryGetValue(code, out var t)) { Fields("tiers", code, f, t, tierTypes, r); r.Matched["tiers|" + code] = (f, t); }
             else { r.Changes.Add(new Change("tiers", code, null, inactive.Contains(code) ? "reactivate" : "add", null, null)); r.FolderRows["tiers|" + code] = f; }
         }
@@ -437,6 +476,8 @@ public static class SetupPlan
         var targetBenefitsOff = target["sections"]?["tiers"]?["benefits"]?["exported"] is JsonValue tb && tb.TryGetValue<bool>(out var on) && !on;
         if (folderBenefitsOff) { r.Warnings.Add("Tier benefits are not managed by this folder."); return; }
         if (Rows(doc, "benefits", SetupFolder.Tiers, r) is not { } benefitRows) return;
+        foreach (var b in benefitRows.OfType<Dictionary<string, object?>>().Where(b => b.GetValueOrDefault("id") is not Scalar { Text.Length: > 0 }))   // new rows; changed ones the engine checks
+            CheckOptions($"benefits {(b.GetValueOrDefault("name") as Scalar)?.Text}", b, benefitOptions, r);
         if (targetBenefitsOff || target["tiers"]?["benefits"] is not JsonArray targetBenefits) { r.Warnings.Add("Tier benefits could not be compared (the firm did not export them)."); return; }
         Benefits(benefitRows, targetBenefits.OfType<JsonObject>().ToList(), types["benefit"] as JsonObject ?? [], r, target["inactiveBenefits"] as JsonArray);
     }
