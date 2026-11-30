@@ -703,7 +703,9 @@ public static class SetupPlan
         foreach (var (code, m) in f)
         {
             if (t.TryGetValue(code, out var o)) { Fields("channels", code, m, o, types, r, new HashSet<string> { "code" }); r.Matched["channels|" + code] = (m, o); }
-            else { r.Changes.Add(new Change("channels", code, null, "add", null, null)); r.FolderRows["channels|" + code] = m; }
+            // The export lists every channel the firm has: one it lacks (a sample channel of the test firm, say) is left out, not set up there
+            // (E2E TR promote preview).
+            else r.Warnings.Add($"channels {Printable(code)}: {Printable(r.Target)} has no such channel; its settings are left out (a channel comes with a connector or its first key).");
         }
         // A channel the folder leaves out goes back to the defaults; one that has only defaults already is no change (E2E TR re-test note).
         foreach (var code in t.Keys.Where(c => !f.ContainsKey(c)))

@@ -123,7 +123,7 @@ Acceptance scenarios for `ino test run <folder>/tests --profile <channel profile
 name: First order earns points
 steps:
   - call: customer.create
-    body: { fullName: Elif Yıldırım, mobilePhone: "+90555${digits}", email: "elif.${run}@example.com" }
+    body: { fullName: Elif Yıldırım, mobilePhone: "+9055${digits}", email: "elif.${run}@example.com" }
     expect: { status: 200 }
     save: { member: customerId }
   - call: transaction.create
@@ -132,14 +132,14 @@ steps:
             payments: [ { type: CASH, amount: "1000" } ] }
     expect: { status: 200 }
   - call: customer.get360
-    body: { mobilePhone: "+90555${digits}" }
+    body: { mobilePhone: "+9055${digits}" }
     expect: { status: 200, pointBalance: 100 }
 ```
 
 - `expect`: `status` is the HTTP status; other keys are paths in the answer (`a.b`, `items.0.code`), compared as values (100 = 100.0).
 - `save`: `name: path` keeps a value from the answer for later steps as `${name}`.
-- Values: `${run}` is new on every run, `${digits}` is 8 digits that are new on every run (use it in phone numbers, so each run makes a new
-  member), `${uuid}` is a new GUID wherever it is written. A step without `requestId` gets a new one.
+- Values: `${run}` is new on every run, `${digits}` is 8 digits that are new on every run (`+9055${digits}` is a 10-digit Turkish mobile number, new
+  on every run, so each run makes a new member), `${uuid}` is a new GUID wherever it is written. A step without `requestId` gets a new one.
 - Field names are the channel's (REALTIME_API.md §4); success is HTTP 200, `ResponseCode` comes only with errors.
 - A failure names the step, the field and expected against actual; `ino logs tail --outcome failed` shows why the engine refused a call.
 

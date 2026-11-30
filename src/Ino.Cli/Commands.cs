@@ -1457,7 +1457,7 @@ public static class Commands
         var kScopes = new Option<string?>("--scopes") { Description = "Operations the key may call, comma separated (e.g. transaction.create,member.get)" };
         var kFull = new Option<bool>("--full-access") { Description = "Every operation of the channel (instead of --scopes)" };
         var kExpires = new Option<DateTimeOffset?>("--expires") { Description = "Expiry date (e.g. 2027-06-30)" };
-        var kSave = new Option<string?>("--save-profile") { Description = "Store the key and secret in the keychain as a new channel profile with this name (recommended)" };
+        var kSave = new Option<string?>("--save-profile") { Description = "Store the key and secret in the keychain as a new channel profile with this name (recommended). It becomes the default only when the default is a sign-in-only profile, and the output says so" };
         var kEnv = new Option<string?>("--env-file") { Description = "Write INO_BASE_URL, INO_CHANNEL, INO_ENVIRONMENT, INO_API_KEY and INO_HMAC_SECRET to this new file (mode 0600; an existing file is not overwritten), the names the connector templates and the CLI read" };
         var kShow = new Option<bool>("--show-secret") { Description = "Print the key and secret here (they end up in your terminal history or an AI agent's transcript)" };
         var keysCreate = new Command("create", "Create an API key for a channel (test tenants). The secret is shown once: keep it with --save-profile, --env-file or --show-secret")

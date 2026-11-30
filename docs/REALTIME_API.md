@@ -198,7 +198,7 @@ Find the member by one of `customerCode`, `mobilePhone`, `cardNumber` or `email`
 ```
 ```json
 {
-  "ResponseCode": "SUCCESS", "httpStatus": 200,
+  "httpStatus": 200, "message": "Success",
   "customerId": "...", "fullName": "...", "pointBalance": 150.0,
   "lifetimePointEarned": 400.0, "segments": ["VIP"],
   "smsPermission": true, "emailPermission": false

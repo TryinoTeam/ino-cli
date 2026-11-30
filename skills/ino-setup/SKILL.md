@@ -38,14 +38,14 @@ Use the firm's language and currency (the `currencycode` in `program.yaml`) in y
 name: Earn on a first order
 steps:
 - call: customer.create
-  body: { fullName: Elif Yıldırım, mobilePhone: "+90555${digits}", email: "elif.${run}@example.com" }
+  body: { fullName: Elif Yıldırım, mobilePhone: "+9055${digits}", email: "elif.${run}@example.com" }
   expect: { status: 200 }
   save: { member: customerId }
 - call: transaction.create
   body: { orderNumber: "ORD-${run}", customerId: "${member}", cart: { currentTotal: "1000", originalTotal: "1000", totalDiscount: "0", lineItems: [ { lineNumber: 1, sku: SKU-1, qty: 1, unitPrice: "1000", originalUnitPrice: "1000" } ] }, payments: [ { type: CASH, amount: "1000" } ] }
   expect: { status: 200 }
 - call: customer.get360
-  body: { mobilePhone: "+90555${digits}" }
+  body: { mobilePhone: "+9055${digits}" }
   expect: { status: 200, pointBalance: 100 }
 ```
 - `ino docs open "Tests (tests/*.yaml)"` explains the format; `ino api describe <operation>` shows each operation's body. Success is HTTP 200 (`ResponseCode` only comes with errors). `${run}` and `${digits}` are new on every run (use `${digits}` in phone numbers so each run makes a new member), `${uuid}` is a new GUID; `save` keeps a value for later steps as `${name}`; a missing `requestId` is added.

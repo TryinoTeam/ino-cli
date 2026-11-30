@@ -287,4 +287,17 @@ public class PlanCommandTests
         Assert.DoesNotContain("MODERN_ECOM", output);
         Assert.Contains("No changes.", output);
     }
+
+    [Fact]
+    public async Task A_channel_the_firm_lacks_is_left_out_with_a_warning()      // E2E TR promote preview: a test firm's sample channel
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        var yaml = Path.Combine(dir, "channels/settings.yaml");
+        File.AppendAllText(yaml, "- code: EXAMPLE_POS\n  backdateDays: 7\n");
+        var (code, output, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("channels EXAMPLE_POS: tabc1234 (test) has no such channel; its settings are left out", output);
+        Assert.Contains("No changes.", output);
+    }
 }
