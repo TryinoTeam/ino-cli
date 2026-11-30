@@ -99,10 +99,13 @@ Either way, auth failure returns `ResponseCode: "AUTHENTICATION_ERROR"` with HTT
 
 ## 3 · Request envelope
 
-Every operation's inbound mapping reads a `requestId` field from your JSON body — a **GUID you generate**.
-It is your idempotency key (see §7) and is echoed back in every response as `RequestId`. If you omit it or
-send something that isn't a valid GUID, we generate one for you — but that silently disables idempotency
-for that call, so always send your own.
+Every operation's inbound mapping reads a `requestId` field from your JSON body — a **GUID you generate**, new for each new request.
+It is your idempotency key (see §7) and is echoed back in every response as `RequestId`. It is **required**: a call without it is refused
+with `PARAMETER_ERROR` ("The required field 'requestId' is missing"). `ino test run` adds one to every step that does not set it.
+
+**Responses.** Which fields a successful answer carries is set by your channel's outbound mapping. With the standard mappings a success is
+HTTP 200 with `httpStatus` and `message` plus the operation's own fields at the top level (for example `pointBalance`, `spendablePoints`,
+`transactionId`; points earned on a sale are in `customer.get360` and the `points.earned` webhook, not in the sale's answer); `ResponseCode` appears on errors (`PARAMETER_ERROR`, `NOT_FOUND`, …). Check success by the HTTP status, not by `ResponseCode`.
 
 ## 4 · Operations
 
@@ -161,15 +164,20 @@ integrations is accepted for compatibility but **ignored** (an `awards.channel_i
 again under a lock when the sale is committed, so two simultaneous sales cannot exceed a limit. Discounts the POS applies on its own (price markdowns) are
 recorded as external discounts (`externalTotalDiscount`), not as loyalty benefits.
 
+Optional: `transactionDate` (ISO 8601, e.g. `2026-11-25T09:00:00+03:00`) for a sale made earlier, such as a till that was offline. It may be at
+most the channel's `backdateDays` old (Power Apps → Developers → the channel, or `channels/settings.yaml`); older is refused with
+`'transaction_date' is too old for channel …`. Without it the sale is dated now.
+
 ```json
 200 OK
-{ "ResponseCode": "SUCCESS", "httpStatus": 200, "message": "İşlem başarılı", "transactionId": "..." }
+{ "httpStatus": 200, "message": "Success", "transactionId": "..." }
 ```
 
 ### `campaign.inquiry`
 
 Same cart shape as `transaction.create` (minus `orderNumber`/`payments`/`awards` — this is a dry run).
-Response adds `spendablePoints`; each `awards[]` row also carries `CampaignName` (display name; "Program base earn" for the program's base earning) so the cart can show a readable label instead of the code. For a recognised (non-guest) customer it adds a `redemption` object (points payment, see §12). Optional request field `pointsToSpend` (the points the customer wants to use, e.g. from a slider).
+Response adds `spendablePoints`; each `awards[]` row also carries `CampaignName` (display name; "Program base earn" for the program's base earning; a guest cart
+without a member gets no awards) so the cart can show a readable label instead of the code. For a recognised (non-guest) customer it adds a `redemption` object (points payment, see §12). Optional request field `pointsToSpend` (the points the customer wants to use, e.g. from a slider).
 
 ### `transaction.return.inquiry` / `transaction.return.commit`
 
@@ -183,8 +191,10 @@ Response adds `spendablePoints`; each `awards[]` row also carries `CampaignName`
 
 ### `customer.get360`
 
+Find the member by one of `customerCode`, `mobilePhone`, `cardNumber` or `email` (not by the `customerId` that `customer.create` returns).
+
 ```json
-{ "requestId": "...", "customerCode": "C-000123" }
+{ "requestId": "...", "mobilePhone": "+905551234567" }
 ```
 ```json
 {
@@ -200,8 +210,9 @@ Response adds `spendablePoints`; each `awards[]` row also carries `CampaignName`
 ```json
 { "requestId": "...", "fullName": "Jane Doe", "mobilePhone": "+15550001234", "email": "jane@example.com" }
 ```
-Response includes `customerId`, `cardNumber`, and — for the register flow — `needsVerification` +
-`verificationId` (used in `.confirm` with the SMS code).
+`mobilePhone` is required. Response includes `customerId`, `cardNumber`, and — for the register flow — `needsVerification` +
+`verificationId` (used in `.confirm` with the SMS code). A new member gets no welcome points from the engine yet: the program's
+`welcomebonuspoints` is not applied (give a first-purchase campaign instead).
 
 **Existing members (since 2026-11-19).** If the phone or email already belongs to a member, the channel does not get that
 member directly. When SMS verification is required for registration, the code goes to the phone **on the membership** (not the phone you sent):

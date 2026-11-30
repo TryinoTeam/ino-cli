@@ -285,7 +285,7 @@ public static class Commands
         var skipFailed = new Option<bool>("--skip-failed") { Description = "Go on when the local endpoint refuses an event (default: stop)" };
         var scheme = new Option<string>("--scheme") { Description = "Signature headers to send: both (default, like new subscriptions), standard or legacy", DefaultValueFactory = _ => "both" };
         scheme.AcceptOnlyFromAmong("both", "standard", "legacy");
-        var listen = new Command("listen", "Forward this channel's events to a local URL with the headers of a real webhook delivery. Delivery is at least once: deduplicate by webhook-id")
+        var listen = new Command("listen", "Forward this channel's events to a local URL with the headers of a real webhook delivery (the profile's key needs the events scope). Delivery is at least once: deduplicate by webhook-id")
             { forwardTo, printSecret, resume, skipFailed, typesOpt, liveFlag, scheme };
         forwardTo.Required = false;
         Bind(listen, async pr =>
@@ -1477,7 +1477,7 @@ public static class Commands
             var data = await KeyWrite(name, InoLogin.TargetOf(prof.BaseUrl), "api-keys", body,
                 "Ino did not confirm the key. It may have been issued: check `ino keys list` and revoke a key you did not get in Power Apps.");
             var (apiKey, secret, channelCode) = Issued(data, pr.GetValue(kChannel)!);
-            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret);
+            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
             var result = new JsonObject { ["id"] = data?["id"]?.DeepClone(), ["channel"] = channelCode, ["keyPrefix"] = data?["keyPrefix"]?.DeepClone(),
                 ["savedTo"] = new JsonArray(kept.Select(x => (JsonNode)x).ToArray()) };
             if (dest.Show) { result["apiKey"] = apiKey; result["secret"] = secret; }
@@ -1509,7 +1509,7 @@ public static class Commands
             var data = await KeyWrite(name, target, $"api-keys/{key["id"]}/rotate", new JsonObject { ["overlapHours"] = pr.GetValue(rOverlap) },
                 "Ino did not confirm the rotation. A new key may have been issued: check `ino keys list`.");
             var (apiKey, secret, channelCode) = Issued(data, channel);
-            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret);
+            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
             var until = data?["previousValidUntil"]?.GetValue<DateTimeOffset?>();
             var result = new JsonObject { ["id"] = data?["id"]?.DeepClone(), ["channel"] = channelCode, ["keyPrefix"] = data?["keyPrefix"]?.DeepClone(),
                 ["previousKeyPrefix"] = key["keyPrefix"]?.DeepClone(), ["previousValidUntil"] = until?.ToString("O"), ["savedTo"] = new JsonArray(kept.Select(x => (JsonNode)x).ToArray()) };
@@ -1595,7 +1595,7 @@ public static class Commands
             }
         }
 
-        List<string> KeepSecret(SecretDestinations d, Profile prof, string channelCode, string apiKey, string secret)
+        List<string> KeepSecret(SecretDestinations d, Profile prof, string channelCode, string apiKey, string secret, string? keyPrefix = null)
         {
             var kept = new List<string>();
             var failed = new List<string>();
@@ -1605,9 +1605,10 @@ public static class Commands
             if (d.Save is not null)
                 try
                 {
-                    ctx.Profiles.Add(d.Save, prof.BaseUrl, channelCode, "test", apiKey, secret, makeDefault: false);
-                    ctx.Profiles.PreferAsDefault(d.Save);
-                    kept.Add($"profile {d.Save} (keychain)");
+                    ctx.Profiles.Add(d.Save, prof.BaseUrl, channelCode, "test", apiKey, secret, makeDefault: false, keyHint: keyPrefix);
+                    // E2E TR K9: the default changes only from a sign-in-only profile, and it is said.
+                    var became = ctx.Profiles.PreferAsDefault(d.Save);
+                    kept.Add($"profile {d.Save} (keychain)" + (became ? $"; it is now the default profile (`ino profile use <name>` to change)" : ""));
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { failed.Add($"profile {d.Save}: {e.Message}"); }
             if (d.EnvFile is not null)

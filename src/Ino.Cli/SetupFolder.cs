@@ -133,11 +133,13 @@ public static partial class SetupFolder
     /// </summary>
     public static string? Label(string? field) => field switch
     {
+        "name" => "program name", "programdescription" => "description shown to members", "programurl" => "program page", "programtermsurl" => "terms page",
+        "pointnamesingular" => "name of one point", "pointnameplural" => "name of several points",
         "pointvalue" => "value of 1 point", "currencycode" => "currency", "currencysymbol" => "currency symbol",
         "defaultpointvaliddays" => "days a point stays valid, with DAYS_AFTER_EARN", "expirymode" => "when points expire",
         "expiryyearendmonths" => "extra months after year end", "expirynotifyenabled" => "notice before expiry", "expirynotifydays" => "days of notice before expiry",
         "maxredeempercent" => "largest share of an order points may pay, %", "maxdiscountpercent" => "limit on all campaign discounts together, %",
-        "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points for joining",
+        "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points for joining; not applied by the engine yet",
         "baseearnenabled" => "earn on every purchase", "earnpoints" => "points earned per amount", "earnperamount" => "amount that earns them",
         "earnexcludedcategories" => "categories that earn nothing", "earnexcludedproducts" => "products that earn nothing", "earnrateoverrides" => "category earn rates",
         "pointpendingdays" => "days before new points can be spent", "conflictmode" => "campaigns that cannot combine", "programstatus" => "program published",

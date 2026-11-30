@@ -38,13 +38,17 @@ Use the firm's language and currency (the `currencycode` in `program.yaml`) in y
 name: Earn on a first order
 steps:
 - call: customer.create
-  body: { customerId: "m-${run}", firstName: Avery, lastName: Collins }
+  body: { fullName: Elif Yıldırım, mobilePhone: "+90555${digits}", email: "elif.${run}@example.com" }
+  expect: { status: 200 }
+  save: { member: customerId }
 - call: transaction.create
-  body: { customerId: "m-${run}", transactionId: "t-${run}", totalAmount: 120 }
-  expect: { status: 200, responseCode: SUCCESS, data.pointsEarned: 120 }
-  save: { tx: data.transactionId }
+  body: { orderNumber: "ORD-${run}", customerId: "${member}", cart: { currentTotal: "1000", originalTotal: "1000", totalDiscount: "0", lineItems: [ { lineNumber: 1, sku: SKU-1, qty: 1, unitPrice: "1000", originalUnitPrice: "1000" } ] }, payments: [ { type: CASH, amount: "1000" } ] }
+  expect: { status: 200 }
+- call: customer.get360
+  body: { mobilePhone: "+90555${digits}" }
+  expect: { status: 200, pointBalance: 100 }
 ```
-- `ino api describe <operation>` shows each operation's body. `${run}` is new on every run; `save` keeps a value for later steps as `${name}`.
+- `ino docs open "Tests (tests/*.yaml)"` explains the format; `ino api describe <operation>` shows each operation's body. Success is HTTP 200 (`ResponseCode` only comes with errors). `${run}` and `${digits}` are new on every run (use `${digits}` in phone numbers so each run makes a new member), `${uuid}` is a new GUID; `save` keeps a value for later steps as `${name}`; a missing `requestId` is added.
 - `ino test run ino-setup/tests` runs them with the channel profile (a test firm's API key; `ino keys create --channel <code> --save-profile <name>`). A failure names the step, the field, and expected vs actual. Use `ino logs tail --outcome failed` to see why the engine refused a call, then fix the setup (not the expectation) when the setup is wrong.
 
 ## 5. Go live

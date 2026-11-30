@@ -192,7 +192,7 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(ConfigPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
-    public void Add(string name, string baseUrl, string channel, string environmentName, string apiKey, string secret, bool makeDefault, bool fileStore = false)
+    public void Add(string name, string baseUrl, string channel, string environmentName, string apiKey, string secret, bool makeDefault, bool fileStore = false, string? keyHint = null)
     {
         ValidateName(name);
         ChannelClient.ValidateBase(baseUrl);
@@ -200,7 +200,7 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
         if (environmentName is not ("test" or "live")) throw new CliException(ExitCodes.Usage, "BAD_ENVIRONMENT", "Environment is test or live.");
         if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(secret))
             throw new CliException(ExitCodes.Usage, "MISSING_CREDENTIALS", "The API key and the signing secret are both needed.");
-        var profile = new Profile { BaseUrl = baseUrl.TrimEnd('/'), Channel = channel, Environment = environmentName, KeyHint = Hint(apiKey.Trim()), Store = fileStore ? "file" : null };
+        var profile = new Profile { BaseUrl = baseUrl.TrimEnd('/'), Channel = channel, Environment = environmentName, KeyHint = keyHint is { Length: > 0 } ? keyHint + "…" : Hint(apiKey.Trim()), Store = fileStore ? "file" : null };
         var cfg = Load();
         if (cfg.Profiles.TryGetValue(name, out var old))
         {
@@ -291,12 +291,14 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
     }
 
     /// <summary>M4: a channel profile made by `ino keys create --save-profile` replaces a login-only default (channel commands need one).</summary>
-    public void PreferAsDefault(string name)
+    public bool PreferAsDefault(string name)
     {
         var cfg = Load();
-        if (cfg.DefaultProfile is { } d && cfg.Profiles.TryGetValue(d, out var dp) && !dp.SignInOnly) return;
+        if (cfg.DefaultProfile == name) return false;
+        if (cfg.DefaultProfile is { } d && cfg.Profiles.TryGetValue(d, out var dp) && !dp.SignInOnly) return false;
         cfg.DefaultProfile = name;
         Save(cfg);
+        return true;
     }
 
     public void Use(string name)

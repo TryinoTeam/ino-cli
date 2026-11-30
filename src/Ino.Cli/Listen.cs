@@ -83,7 +83,8 @@ public sealed class Listener(ChannelClient client, Uri target, string deviceSecr
         var code = ChannelClient.ExitCodeOf(res);
         if (code != ExitCodes.Ok)
             throw new CliException(code, "FEED_FAILED", $"The event feed answered HTTP {res.Status} {ChannelClient.ResponseCodeOf(res.Body)}: {(res.Body as JsonObject)?["ResponseMessage"]}",
-                ChannelClient.HintFor(res));
+                res.Status == 403 ? "This key may not read events: create one with the events scope, e.g. `ino keys create --channel <code> --name \"Events\" --scopes events --save-profile <name>`."
+                    : ChannelClient.HintFor(res));
     }
 
     public async Task RunAsync(bool resume, Action<ForwardedEvent> onEvent, Action<string> onReady, CancellationToken ct)

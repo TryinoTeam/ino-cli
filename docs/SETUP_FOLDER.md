@@ -22,7 +22,7 @@ Points and money:
 | `minredeempoints` | Fewest points a member may spend at once. | whole number |
 | `maxredeempercent` | Largest share of an order that points may pay. 50 = points pay at most half. | percent |
 | `maxdiscountpercent` | Safety limit on all campaign discounts together, as a share of the basket. Not about points. Empty or 100 = no limit. | percent |
-| `welcomebonuspoints` | Points a new member gets on joining. | number |
+| `welcomebonuspoints` | Kept for the future: the engine does not give welcome points yet. Use a FIRST_PURCHASE campaign instead. | number |
 | `shippingcost` | Average cost of one delivery. Reports only (free-shipping benefits are valued with it). | amount |
 | `defaulttimezone` | Time zone for campaign dates and day boundaries. | IANA name, e.g. Europe/Istanbul |
 
@@ -103,7 +103,8 @@ Per channel code: `backdateDays` (backdated sales: how many days back a sale may
 
 A channel comes with a connector (Power Apps → Integrations → Connectors) or with its first API key. On a test firm the sample channels
 EXAMPLE_POS (a till system) and MODERN_ECOM (a web shop) open with their first key, for trying the API and `ino test run`:
-`ino keys create --channel EXAMPLE_POS --name "Test till" --scopes customer.create,customer.get360,transaction.create,campaign.inquiry --save-profile tr-pos`. Run `ino init`
+`ino keys create --channel EXAMPLE_POS --name "Test till" --scopes customer.create,customer.get360,transaction.create,campaign.inquiry,events --save-profile tr-pos`
+(`events` lets `ino listen` forward webhook events to your machine). Run `ino init`
 again afterwards to get the channel into `channels/settings.yaml`.
 
 ## Webhooks (webhooks/webhooks.yaml)
@@ -112,3 +113,33 @@ Each endpoint: `name`, `description`, `host`, `urlSha256` (the full address is n
 list), `signatureScheme`, `timeoutMs`, `maxConcurrency`, `maxBacklog`, `backlogMaxAgeHours`, `paused`. For a new endpoint `ino apply` takes the
 address from `--webhook-urls` (a file of `INO_WEBHOOK_URL_<first 8 of urlSha256>=https://…`, else it asks) and writes the new signing secrets
 to the file given with `--webhook-secrets`. On a live firm new endpoints start paused.
+
+## Tests (tests/*.yaml)
+
+Acceptance scenarios for `ino test run <folder>/tests --profile <channel profile>` (a test firm's API key). One file is one scenario: `name` and
+`steps`. A step calls one channel operation (`ino api list`) with a `body`, checks the answer with `expect`, and may keep values with `save`.
+
+```yaml
+name: First order earns points
+steps:
+  - call: customer.create
+    body: { fullName: Elif Yıldırım, mobilePhone: "+90555${digits}", email: "elif.${run}@example.com" }
+    expect: { status: 200 }
+    save: { member: customerId }
+  - call: transaction.create
+    body: { orderNumber: "ORD-${run}", customerId: "${member}", cart: { currentTotal: "1000", originalTotal: "1000", totalDiscount: "0",
+            lineItems: [ { lineNumber: 1, sku: SKU-1, qty: 1, unitPrice: "1000", originalUnitPrice: "1000" } ] },
+            payments: [ { type: CASH, amount: "1000" } ] }
+    expect: { status: 200 }
+  - call: customer.get360
+    body: { mobilePhone: "+90555${digits}" }
+    expect: { status: 200, pointBalance: 100 }
+```
+
+- `expect`: `status` is the HTTP status; other keys are paths in the answer (`a.b`, `items.0.code`), compared as values (100 = 100.0).
+- `save`: `name: path` keeps a value from the answer for later steps as `${name}`.
+- Values: `${run}` is new on every run, `${digits}` is 8 digits that are new on every run (use it in phone numbers, so each run makes a new
+  member), `${uuid}` is a new GUID wherever it is written. A step without `requestId` gets a new one.
+- Field names are the channel's (REALTIME_API.md §4); success is HTTP 200, `ResponseCode` comes only with errors.
+- A failure names the step, the field and expected against actual; `ino logs tail --outcome failed` shows why the engine refused a call.
+

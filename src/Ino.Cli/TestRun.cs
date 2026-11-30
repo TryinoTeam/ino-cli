@@ -19,7 +19,8 @@ namespace Ino.Cli;
 ///     expect: { status: 200, data.pointsEarned: 120 }
 ///     save: { tx: data.transactionId }
 /// </code>
-/// <c>${run}</c> is new on every run (fresh members each time); <c>${name}</c> is a value an earlier step saved.
+/// <c>${run}</c> is new on every run (fresh members each time), <c>${digits}</c> is it as 8 digits (phone numbers), <c>${uuid}</c> is a new GUID
+/// where it is written; <c>${name}</c> is a value an earlier step saved. A step without a requestId gets a new one.
 /// </summary>
 public static partial class TestRun
 {
@@ -44,7 +45,9 @@ public static partial class TestRun
         var name = (doc.GetValueOrDefault("name") as SetupPlan.Scalar)?.Text ?? Path.GetFileNameWithoutExtension(file);
         if (doc.GetValueOrDefault("steps") is not List<object?> { Count: > 0 } steps) throw Bad(file, "has no steps");
         if (steps.Count > MaxSteps) throw Bad(file, $"has more than {MaxSteps} steps");
-        var vars = new Dictionary<string, string>(StringComparer.Ordinal) { ["run"] = run };
+        // E2E TR K3: ${digits} (the run as 8 digits, for phone numbers: "+90555${digits}") and ${uuid} (a new GUID wherever it is written).
+        var digits = (Math.Abs((long)StringComparer.Ordinal.GetHashCode(run + file)) % 100_000_000).ToString("D8", System.Globalization.CultureInfo.InvariantCulture);
+        var vars = new Dictionary<string, string>(StringComparer.Ordinal) { ["run"] = run, ["digits"] = digits };
         var results = new List<StepResult>();
         for (var i = 0; i < steps.Count; i++)
         {
@@ -52,6 +55,9 @@ public static partial class TestRun
             var op = (step.GetValueOrDefault("call") as SetupPlan.Scalar)?.Text ?? throw Bad(file, $"step {i + 1} has no call");
             if (Catalog.Find(op) is null) throw Bad(file, $"step {i + 1} calls {op}, which is not a channel operation (see `ino api list`)");
             var body = step.GetValueOrDefault("body") is { } b ? Json(b, vars) as JsonObject ?? throw Bad(file, $"step {i + 1}: body must be a mapping") : null;
+            // Every channel call needs a requestId (its idempotency key); a step that does not set one gets a new GUID.
+            body ??= [];
+            if (!body.ContainsKey("requestId")) body["requestId"] = Guid.NewGuid().ToString();
             ChannelResponse res;
             try { res = await call(op, body, ct); }
             catch (CliException e) { results.Add(new StepResult(i + 1, op, 0, false, [e.Message])); break; }
@@ -101,7 +107,7 @@ public static partial class TestRun
     };
 
     static string Substitute(string text, IReadOnlyDictionary<string, string> vars) =>
-        VarRef().Replace(text, m => vars.TryGetValue(m.Groups[1].Value, out var v) ? v : throw new CliException(ExitCodes.Usage, "UNKNOWN_VALUE", $"${{{m.Groups[1].Value}}} is not saved by an earlier step."));
+        VarRef().Replace(text, m => m.Groups[1].Value == "uuid" ? Guid.NewGuid().ToString() : vars.TryGetValue(m.Groups[1].Value, out var v) ? v : throw new CliException(ExitCodes.Usage, "UNKNOWN_VALUE", $"${{{m.Groups[1].Value}}} is not saved by an earlier step."));
 
     /// <summary>data.items.0.points: property names match without case (the engine's answers use either), numbers index lists.</summary>
     internal static JsonNode? Read(JsonNode? node, string path)
