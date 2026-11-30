@@ -187,6 +187,23 @@ public static class SetupPlan
     }
 
     /// <summary>The value as a person reads it.</summary>
+    /// <summary>
+    /// Two long texts are cut around where they first differ, so the change is visible (E2E TR re-test note: two descriptions that differ only at
+    /// the end looked the same).
+    /// </summary>
+    internal static (string From, string To) ShowPair(string? from, string? to)
+    {
+        static bool Long(string? c) => c is not null && c.StartsWith("s:", StringComparison.Ordinal) && c.Length - 2 > 80;
+        if (!Long(from) && !Long(to) || from is null || to is null || !from.StartsWith("s:", StringComparison.Ordinal) || !to.StartsWith("s:", StringComparison.Ordinal))
+            return (Show(from), Show(to));
+        string a = from[2..], b = to[2..];
+        var d = 0;
+        while (d < a.Length && d < b.Length && a[d] == b[d]) d++;
+        var start = Math.Max(0, d - 30);
+        string Cut(string t) => Printable((start > 0 ? "…" : "") + (t.Length - start > 80 ? t[start..(start + 80)] + "…" : t[start..]));
+        return (Cut(a), Cut(b));
+    }
+
     internal static string Show(string? canonical) => canonical switch
     {
         null => "(empty)",
@@ -398,7 +415,8 @@ public static class SetupPlan
             // An option one engine version does not know is a number on one side and a name on the other: say so, do not change it.
             if (type == "Picklist" && (from?.StartsWith('#') == true) != (to?.StartsWith('#') == true) && from is not null && to is not null)
             { r.Warnings.Add($"{where}: {Show(from)} and {Show(to)} may be the same option seen by two engine versions; not changed."); continue; }
-            var change = new Change(section, key, field, "change", Show(from), Show(to));
+            var (shownFrom, shownTo) = ShowPair(from, to);
+            var change = new Change(section, key, field, "change", shownFrom, shownTo);
             if (environment?.Invoke(field) == true) r.ByEnvironment.Add(change); else r.Changes.Add(change);
         }
     }

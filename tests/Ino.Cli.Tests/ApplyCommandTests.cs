@@ -379,4 +379,15 @@ public class ApplyCommandTests
         Assert.Equal("4500", Commands.Value(JsonValue.Create(4500), "(empty)"));
         Assert.Equal("(default)", Commands.Value(null, "(default)"));
     }
+
+    [Fact]      // E2E TR re-test note: long texts that differ only at the end show the difference in the plan
+    public void Long_texts_are_cut_where_they_differ()
+    {
+        var head = new string('x', 120);
+        var (from, to) = SetupPlan.ShowPair("s:" + head + " hediye çeki.", "s:" + head + " hediye çeki (60 gün geçerli).");
+        Assert.NotEqual(from, to);
+        Assert.Contains("(60 gün geçerli)", to);
+        Assert.StartsWith("…", to);
+        Assert.Equal(("short", "other"), SetupPlan.ShowPair("s:short", "s:other"));
+    }
 }
