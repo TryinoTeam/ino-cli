@@ -98,7 +98,7 @@ public class AgentSetupTests
         var doc = JsonNode.Parse(File.ReadAllText(Path.Combine(proj, ".vscode", "mcp.json")))!;   // at the project root, not in the subfolder
         Assert.Equal("stdio", doc["servers"]!["ino"]!["type"]!.ToString());
         var skills = s.InstallSkills("local", dryRun: false);
-        Assert.Equal(["ino-connector-author", "ino-debug-integration", "ino-integrate-ecommerce", "ino-webhooks"], skills.Select(x => x.Detail).Order(StringComparer.Ordinal));
+        Assert.Equal(["ino-connector-author", "ino-debug-integration", "ino-integrate-ecommerce", "ino-setup", "ino-webhooks"], skills.Select(x => x.Detail).Order(StringComparer.Ordinal));
         foreach (var x in skills)
         {
             Assert.StartsWith(Path.Combine(proj, ".claude", "skills"), x.Target);

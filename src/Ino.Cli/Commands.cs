@@ -1024,6 +1024,325 @@ public static class Commands
         });
         root.Subcommands.Add(planCmd);
 
+        // ---------------------------------------------------------------- apply (P1.4a): the folder's program changes, written as you, test firms only
+        var applyDir = new Argument<string>("folder") { Description = "The setup folder (default: ./ino-setup)", DefaultValueFactory = _ => "ino-setup" };
+        var applyYes = new Option<bool>("--yes") { Description = "Do not ask before applying" };
+        var applyImpact = new Option<bool>("--allow-member-impact") { Description = "Apply tier changes that move members or issue vouchers (after reading the preview)" };
+        var applyUrls = new Option<string?>("--webhook-urls") { Description = "A file with the URLs of new webhook endpoints: INO_WEBHOOK_URL_<first 8 of urlSha256>=https://… (else asked for)" };
+        var applySecrets = new Option<string?>("--webhook-secrets") { Description = "Write the signing secrets of new webhook endpoints to this new file (mode 0600); needed when endpoints are added" };
+        var applyCmd = new Command("apply", "Apply the setup folder's program settings, tiers, benefits, channel settings and webhooks to this test firm (shows the plan and its effect on members first; written as you; needs `ino login` with integration:write)")
+            { applyDir, applyYes, applyImpact, applyUrls, applySecrets };
+        var promoteTo = new Option<string>("--to") { Description = "The profile of the LIVE firm (signed in with `ino login --scopes \"offline_access docs:read integration:read integration:write:live\"`)", Required = true };
+        var promoteConfirm = new Option<string?>("--confirm") { Description = "The live firm's code, to confirm without being asked (needed with --json)" };
+        // P1.4d: the same steps as apply, on a live firm: the whole plan and the effect on members first, then the firm's code typed to confirm.
+        async Task ApplyRun(ParseResult pr, bool promote)
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(promote ? pr.GetValue(promoteTo) : pr.GetValue(profile));
+            var tgt = InoLogin.TargetOf(prof.BaseUrl);
+            var dir = pr.GetValue(applyDir)!;
+            if (!Directory.Exists(dir)) throw new CliException(ExitCodes.Usage, "NOT_A_SETUP_FOLDER", $"{dir} is not a folder. Run `ino init {dir}` first.");
+            var target = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Get, "config", null, null, ct) as JsonObject
+                ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no setup.");
+            var isLive = target["environment"]?.ToString() == "live";
+            if (isLive && !promote)
+                throw new CliException(ExitCodes.Usage, "LIVE_FIRM", "`ino apply` changes test firms only. For a live firm use `ino promote <folder> --to <live profile>`.");
+            if (!isLive && promote)
+                throw new CliException(ExitCodes.Usage, "NOT_LIVE", "`ino promote` writes a live firm; this profile is a test firm. Use `ino apply`.");
+            if (target["applicable"] is null) throw new CliException(ExitCodes.Usage, "ENGINE_TOO_OLD", "The engine of this firm is too old for `ino apply`.");
+            if (promote && pr.GetValue(json) && string.IsNullOrEmpty(pr.GetValue(promoteConfirm)))
+                throw new CliException(ExitCodes.Usage, "CONFIRM_NEEDED", "With --json, add --confirm <the live firm's code>.");
+            string? confirmed = null;          // set only from what the person typed (or --confirm), never filled in for them (review P1.4d K7)
+            void Mark(JsonObject b) { if (promote) { b["promote"] = true; if (confirmed is not null) b["confirm"] = confirmed; } }
+            var plan = SetupPlan.Build(dir, target, otherFirm: promote, includeEnvironment: false);
+            var program = SetupPlan.ProgramChanges(dir, target, plan);
+            var (tierOps, tierElsewhere) = SetupPlan.TierChanges(target, plan);
+            var (channelOps, channelElsewhere) = SetupPlan.ChannelChanges(plan);
+            var (webhookOps, webhookElsewhere) = SetupPlan.WebhookChanges(plan);
+            var later = plan.Changes.Where(c => c.Section is not ("program" or "tiers" or "benefits" or "channels" or "webhooks")).Select(c => c.Section).Distinct().ToList();
+            var notes = new List<string>();
+            if (later.Count > 0) notes.Add($"Not applied yet ({string.Join(", ", later)}): later versions of `ino apply` add them; change them in Power Apps for now.");
+            if (program?.Elsewhere is { Count: > 0 } other) notes.Add($"Change these program settings in Power Apps: {string.Join(", ", other)}.");
+            notes.AddRange(tierElsewhere.Concat(channelElsewhere).Concat(webhookElsewhere).Select(e => "Not applied: " + e));
+            var programCount = program?.Values.Count ?? 0;
+            // P1.4c: new endpoints need their URL (never in the folder) and somewhere to keep their signing secret, before anything is written.
+            var adds = webhookOps.Where(o => o["op"]!.ToString() == "add").ToList();
+            if (adds.Count > 0)
+            {
+                var secretsFile = pr.GetValue(applySecrets);
+                if (string.IsNullOrEmpty(secretsFile))
+                    throw new CliException(ExitCodes.Usage, "SECRETS_FILE_NEEDED", $"{adds.Count} webhook endpoint(s) will be created: add --webhook-secrets <new file> for their signing secrets (shown nowhere else).");
+                if (File.Exists(secretsFile)) throw new CliException(ExitCodes.Usage, "FILE_EXISTS", $"{secretsFile} exists; give a new file for the signing secrets.");
+                var fromFile = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (pr.GetValue(applyUrls) is { } urlFile)
+                    foreach (var line in File.ReadAllLines(urlFile).Select(l => l.Trim()).Where(l => l.StartsWith("INO_WEBHOOK_URL_", StringComparison.Ordinal) && l.Contains('=')))
+                        fromFile[line[16..line.IndexOf('=')].ToLowerInvariant()] = line[(line.IndexOf('=') + 1)..].Trim().Trim('"');
+                foreach (var add in adds)
+                {
+                    var hash = add["urlSha256"]!.ToString();
+                    if (!fromFile.TryGetValue(hash[..8], out var url))
+                    {
+                        if (pr.GetValue(json)) throw new CliException(ExitCodes.Usage, "URL_NEEDED", $"No URL for webhook {add["label"]}: put INO_WEBHOOK_URL_{hash[..8]}=… in --webhook-urls.");
+                        // Not echoed on a terminal: receivers such as Slack carry a token in the path (review P1.4c K6).
+                        ctx.Out.Write($"URL of the new webhook {Safe(add["label"])} (not shown): ");
+                        url = (ReadHidden() ?? "").Trim();
+                        ctx.Out.WriteLine();
+                    }
+                    if (Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(url))) != hash)
+                        throw new CliException(ExitCodes.Usage, "URL_MISMATCH", $"The URL given for webhook {add["label"]} is not the one the folder names (its SHA-256 differs). Nothing was changed.");
+                    add["url"] = url;
+                }
+            }
+            if (programCount == 0 && tierOps.Count == 0 && channelOps.Count == 0 && webhookOps.Count == 0)
+            {
+                Write(ctx, pr.GetValue(json), new JsonObject { ["applied"] = 0, ["notes"] = new JsonArray(notes.Select(n => (JsonNode)n).ToArray()) },
+                    string.Join("\n", notes.Append("Nothing to apply.").Select(n => Safe(n))));
+                return;
+            }
+            if (!pr.GetValue(json))
+            {
+                ctx.Out.WriteLine($"Apply to {Safe(target["tenant"])} ({Safe(target["environment"])}):");
+                foreach (var c in plan.Changes.Where(c => c.Section == "program" && program?.Values.ContainsKey(c.Field!) == true))
+                    ctx.Out.WriteLine($"  ~ {Safe(c.Field)}: {c.From} → {c.To}");
+                foreach (var op in tierOps)
+                    if (op.Op == "change")
+                        foreach (var f in op.Values.Select(kv => kv.Key))
+                            ctx.Out.WriteLine($"  ~ {Safe(op.Label)}.{Safe(f)}: {Safe(op.Expected[f]?.ToJsonString() ?? "(empty)")} → {Safe(op.Values[f]?.ToJsonString() ?? "(empty)")}");
+                    else ctx.Out.WriteLine(op.Op switch
+                    {
+                        "add" => $"  + {Safe(op.Label)} (add)",
+                        "reactivate" => $"  ↻ {Safe(op.Label)} (reactivate)",
+                        _ => $"  - {Safe(op.Label)} (remove: made inactive; its history stays)",
+                    });
+                foreach (var op in channelOps)
+                    foreach (var (f, v) in op["values"]!.AsObject())
+                        ctx.Out.WriteLine($"  ~ channels {Safe(op["channel"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString() ?? "(default)")} → {Safe(v?.ToJsonString() ?? "(default)")}");
+                foreach (var op in webhookOps)
+                    if (op["op"]!.ToString() == "add") ctx.Out.WriteLine($"  + webhooks {Safe(op["label"])} (new endpoint; a signing secret is issued)");
+                    else foreach (var (f, v) in op["values"]!.AsObject())
+                        ctx.Out.WriteLine($"  ~ webhooks {Safe(op["label"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString() ?? "(empty)")} → {Safe(v?.ToJsonString() ?? "(empty)")}");
+            }
+            JsonObject TierBody()
+            {
+                var b = TierBodyCore();
+                Mark(b);
+                return b;
+            }
+            JsonObject TierBodyCore() => new()
+            {
+                ["section"] = "tiers",
+                ["planHash"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                    string.Join("\n", tierOps.Select(o => $"{o.Op}|{o.Kind}|{o.Key}|{o.Values.ToJsonString()}")))))[..16],      // review P1.4b K8
+                ["ops"] = new JsonArray(tierOps.Select(o => (JsonNode)new JsonObject
+                    { ["kind"] = o.Kind, ["op"] = o.Op, ["key"] = o.Key, ["expected"] = o.Expected.DeepClone(), ["values"] = o.Values.DeepClone() }).ToArray()),
+            };
+            // P1.4b-2: what the tier steps do to members, from the engine's own evaluation (nothing is written). Asked before the question.
+            JsonObject? impact = null;
+            if (tierOps.Count > 0 && target["applicableSteps"] is not null)
+            {
+                impact = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply/preview", TierBody(), null, ct) as JsonObject;
+                if (impact?["impactful"]?.GetValue<bool>() == true)
+                {
+                    if (!pr.GetValue(json)) ctx.Out.Write(ImpactText(impact["impact"] as JsonObject));
+                    if (!pr.GetValue(applyImpact))
+                    {
+                        Write(ctx, pr.GetValue(json), new JsonObject { ["applied"] = 0, ["preview"] = impact.DeepClone() },
+                            "Nothing was changed. These tier changes can move members or issue vouchers (the preview above says how many now): run again with --allow-member-impact to apply them.");
+                        exit = ExitCodes.Business;
+                        return;
+                    }
+                }
+            }
+            if (promote)
+            {
+                // The person approves this summary by typing the live firm's code (--yes does not skip it; --confirm is the same answer given up front).
+                var code = target["tenant"]?.ToString() ?? "";
+                if (webhookOps.Any(o => o["op"]!.ToString() == "add")) ctx.Out.WriteLine("New webhook endpoints start paused on a live firm: resume each in Power Apps → Developers after checking its receiver.");
+                var typed = pr.GetValue(promoteConfirm);
+                if (typed is null)
+                {
+                    ctx.Out.Write($"This changes the LIVE firm {Safe(code)}. Type its code to apply: ");
+                    typed = (ctx.In.ReadLine() ?? "").Trim();
+                }
+                if (!string.Equals(typed.Trim(), code, StringComparison.Ordinal)) { ctx.Err.WriteLine("The code did not match. Nothing was changed."); exit = ExitCodes.Business; return; }
+                confirmed = typed.Trim();
+            }
+            else if (!pr.GetValue(applyYes) && pr.GetValue(json))
+                throw new CliException(ExitCodes.Usage, "CONFIRM_NEEDED", "With --json, add --yes (nothing is asked in JSON mode).");   // review P1.4a K8
+            if (!promote && !pr.GetValue(applyYes))
+            {
+                ctx.Out.WriteLine("The engine also clears settings the expiry mode does not use; the result lists every change it made.");
+                ctx.Out.Write($"Apply {programCount + tierOps.Sum(o => o.Op == "change" ? o.Values.Count : 1) + channelOps.Sum(o => o["values"]!.AsObject().Count) + webhookOps.Count} change(s)? [y/N] ");
+                if ((ctx.In.ReadLine() ?? "").Trim().ToLowerInvariant() is not ("y" or "yes")) { ctx.Err.WriteLine("Nothing was changed."); exit = ExitCodes.Business; return; }
+            }
+            // Program first, then tiers (each its own audited request; a stale plan stops before the next).
+            var applied = 0;
+            string? failed = null;
+            JsonObject? tierResult = null;
+            if (programCount > 0)
+            {
+                var body = new JsonObject { ["section"] = "program", ["planHash"] = program!.PlanHash, ["expected"] = program.Expected, ["values"] = program.Values };
+                Mark(body);
+                var result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
+                    ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
+                applied += result["applied"]?.GetValue<int>() ?? 0;
+                foreach (var n in (result["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
+            }
+            if (tierOps.Count > 0)
+            {
+                var body = TierBody();
+                if (impact?["impactful"]?.GetValue<bool>() == true) { body["allowMemberImpact"] = true; body["impactHash"] = impact["impactHash"]?.DeepClone(); }
+                JsonObject result;
+                try
+                {
+                    result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
+                        ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
+                }
+                catch (CliException e) when (applied > 0)
+                {
+                    // The program part is done: say so with the tiers' refusal instead of losing it (review P1.4b K7).
+                    throw new CliException(e.ExitCode, e.Code, $"Program: {applied} change(s) applied. Tiers: {e.Message}", e.Hint);
+                }
+                applied += result["applied"]?.GetValue<int>() ?? 0;
+                foreach (var n in (result["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
+                tierResult = result;
+                if (result["failedAt"]?.ToString() is { Length: > 0 } at)
+                {
+                    failed = $"Stopped at {at}: {result["reason"]}. Not done: {string.Join(", ", (result["remaining"] as JsonArray ?? []).Select(x => x?.ToString()))}. Run `ino plan` again.";
+                    exit = ExitCodes.Conflict;
+                }
+            }
+            // P1.4c: channel settings, then webhooks (each step one audited console action; the first refusal stops).
+            var secretLines = new List<string>();
+            var engineResults = new JsonArray();
+            string? ReadHidden()
+            {
+                if (!ctx.InputIsTerminal) return ctx.In.ReadLine();
+                var sb = new System.Text.StringBuilder();
+                while (true)
+                {
+                    var k = Console.ReadKey(intercept: true);
+                    if (k.Key == ConsoleKey.Enter) return sb.ToString();
+                    if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) sb.Length--; }
+                    else if (!char.IsControl(k.KeyChar)) sb.Append(k.KeyChar);
+                }
+            }
+            async Task EngineSection(string section, string key, List<JsonObject> ops)
+            {
+                if (ops.Count == 0 || failed is not null) return;
+                var body = new JsonObject { ["section"] = section, [key] = new JsonArray(ops.Select(o =>
+                {
+                    var c = (JsonObject)o.DeepClone();
+                    c.Remove("label");
+                    return (JsonNode)c;
+                }).ToArray()) };
+                Mark(body);
+                JsonObject result;
+                try
+                {
+                    result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
+                        ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
+                }
+                catch (CliException e) when (applied > 0)
+                {
+                    throw new CliException(e.ExitCode, e.Code, $"{applied} change(s) applied before. {section}: {e.Message}", e.Hint);
+                }
+                applied += result["applied"]?.GetValue<int>() ?? 0;
+                foreach (var sk in result["skipped"] as JsonArray ?? []) notes.Add("Not applied: " + sk);
+                engineResults.Add(new JsonObject
+                {
+                    ["section"] = section, ["applied"] = result["applied"]?.DeepClone(), ["failedAt"] = result["failedAt"]?.DeepClone(),
+                    ["remaining"] = result["remaining"]?.DeepClone(),
+                    ["done"] = new JsonArray((result["done"] as JsonArray ?? []).Select(d => (JsonNode)new JsonObject { ["label"] = d?["label"]?.DeepClone(), ["action"] = d?["action"]?.DeepClone() }).ToArray()),
+                });
+                foreach (var d in result["done"] as JsonArray ?? [])
+                    if (d?["secret"]?.ToString() is { Length: > 0 } secret)
+                    {
+                        var hash = d["urlSha256"]?.ToString() is { Length: >= 8 } h ? h[..8] : "unknown";
+                        secretLines.Add($"INO_WEBHOOK_SECRET_{hash}={secret}");
+                    }
+                if (result["failedAt"]?.ToString() is { Length: > 0 } at)
+                {
+                    failed = $"Stopped at {at}: {result["reason"]}. Not done: {string.Join(", ", (result["remaining"] as JsonArray ?? []).Select(x => x?.ToString()))}. Run `ino plan` again.";
+                    exit = ExitCodes.Conflict;
+                }
+            }
+            await EngineSection("channels", "channels", channelOps);
+            await EngineSection("webhooks", "webhooks", webhookOps);
+            if (secretLines.Count > 0)
+            {
+                var opts = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows()) opts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                var file = pr.GetValue(applySecrets)!;
+                try
+                {
+                    using (var fs = new FileStream(file, opts)) using (var w = new StreamWriter(fs, new System.Text.UTF8Encoding(false))) w.Write(string.Join("\n", secretLines) + "\n");
+                    notes.Add($"Signing secrets of the new endpoint(s) are in {file} (mode 0600); give each to its receiver and keep the file out of version control.");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // The endpoints exist: a secret that reached nowhere is lost, so it goes to stderr once (as `ino keys create` does).
+                    ctx.Err.WriteLine($"warning: {file} could not be written ({e.Message}). The signing secrets, shown once:");
+                    foreach (var l in secretLines) ctx.Err.WriteLine(l);
+                }
+            }
+            if (failed is not null) notes.Insert(0, failed);
+            Write(ctx, pr.GetValue(json), new JsonObject
+            {
+                ["applied"] = applied, ["stoppedEarly"] = failed is not null, ["failedAt"] = tierResult?["failedAt"]?.DeepClone(),
+                ["done"] = tierResult?["done"]?.DeepClone(), ["remaining"] = tierResult?["remaining"]?.DeepClone(), ["engine"] = engineResults,
+                ["notes"] = new JsonArray(notes.Select(n => (JsonNode)n).ToArray()),
+            },
+                $"Applied {applied} change(s){(promote ? $" to the LIVE firm {Safe(target["tenant"])}" : "")}, written as you (Power Apps → Developers → audit log)." + string.Concat(notes.Select(n => "\n! " + Safe(n))));
+        }
+        Bind(applyCmd, pr => ApplyRun(pr, false));
+        root.Subcommands.Add(applyCmd);
+        var promoteCmd = new Command("promote", "Apply a setup folder (made on a test firm) to a LIVE firm: the same plan and preview as `ino apply`, then the firm's code typed to confirm. Keys and secrets are not copied; new webhook endpoints start paused")
+            { applyDir, applyYes, applyImpact, applyUrls, applySecrets, promoteTo, promoteConfirm };
+        Bind(promoteCmd, pr => ApplyRun(pr, true));
+        root.Subcommands.Add(promoteCmd);
+
+        // ---------------------------------------------------------------- test run (P1): the setup folder's acceptance scenarios, on a TEST firm
+        var testDir = new Argument<string>("folder") { Description = "Scenarios (*.yaml), default ./ino-setup/tests", DefaultValueFactory = _ => Path.Combine("ino-setup", "tests") };
+        var testCmd = new Command("test", "Acceptance tests of a setup");
+        var testRun = new Command("run", "Run the acceptance scenarios against this channel profile's TEST firm (signed calls; members and orders get a new id on each run)") { testDir };
+        Bind(testRun, async pr =>
+        {
+            var files = TestRun.Files(pr.GetValue(testDir)!);
+            var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
+            if (resolved.Connection.Environment == "live")
+                throw new CliException(ExitCodes.Usage, "LIVE_FIRM", "Acceptance scenarios create members and orders: run them on a test firm's profile, never a live one.");
+            Banner(ctx, resolved);
+            var client = ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved));
+            var run = TestRun.NewRunId();
+            var results = new List<TestRun.ScenarioResult>();
+            foreach (var f in files) results.Add(await TestRun.RunAsync(f, run, client.CallOperationAsync, ct));
+            var failed = results.Count(r => !r.Passed);
+            if (failed > 0) exit = ExitCodes.Business;
+            var text = new System.Text.StringBuilder($"Run {run} on {Safe(resolved.Connection.Channel)}:\n");
+            foreach (var r in results)
+            {
+                text.AppendLine($"{(r.Passed ? "PASS" : "FAIL")}  {Safe(r.Name)} ({Safe(r.File)})");
+                foreach (var st in r.Steps.Where(st => !st.Passed))
+                    foreach (var p in st.Problems) text.AppendLine($"      step {st.Index} {Safe(st.Operation)}: {Safe(p)}");
+            }
+            text.Append($"{results.Count - failed} of {results.Count} scenario(s) passed.{(failed > 0 ? " See `ino logs tail` for the failed calls." : "")}");
+            Write(ctx, pr.GetValue(json), new JsonObject
+            {
+                ["run"] = run, ["passed"] = results.Count - failed, ["failed"] = failed,
+                ["scenarios"] = new JsonArray(results.Select(r => (JsonNode)new JsonObject
+                {
+                    ["file"] = r.File, ["name"] = r.Name, ["passed"] = r.Passed,
+                    ["steps"] = new JsonArray(r.Steps.Select(st => (JsonNode)new JsonObject
+                    {
+                        ["step"] = st.Index, ["call"] = st.Operation, ["status"] = st.Status, ["passed"] = st.Passed,
+                        ["problems"] = new JsonArray(st.Problems.Select(p => (JsonNode)p).ToArray()),
+                    }).ToArray()),
+                }).ToArray()),
+            }, text.ToString());
+        });
+        testCmd.Subcommands.Add(testRun);
+        root.Subcommands.Add(testCmd);
+
         // ---------------------------------------------------------------- pos file-format (MC1, docs/INTEGRATION_LAYER.md §10.4)
         var posCmd = new Command("pos", "Point of sale: the file format a channel's POS files are read with; needs `ino login`");
         var ffCmd = new Command("file-format", "Which file format each channel's POS files are read with (default: Ino POS file v1)");
@@ -1815,6 +2134,63 @@ public static class Commands
                 ["bytes"] = got.Bytes, ["sha256"] = e.Definition!.Sha256, ["asOwn"] = got.AsOwn, ["signedByTryino"] = c.SignedByTryino },
                 $"{test}Wrote {got.File} ({e.Id} {got.Version}, SHA-256 checked against the catalog).\n{next}\n{where}");
         });
+        // Ino Hub H1c: install an approved definition package in one go: download it, check its SHA-256 against the signed catalog, save it as the
+        // firm's own package (the engine records it as an unchanged copy of the Hub entry, IL9b-2), show what it would touch, and install with --yes.
+        // Same gates as `ino connector package install`: test tenant, connector:install scope, Connector Installer role.
+        var hiAs = new Option<string>("--as") { Description = "Your package id for it (local_<name>)", Required = true };
+        var hubInstall = new Command("install", "Install an approved definition package on this test tenant: download, check against the signed catalog, save as your own package, show what it touches, --yes installs")
+            { hubId, hiAs, piSet, piCredential, piName, piYes };
+        Bind(hubInstall, async pr =>
+        {
+            var c = await HubTool.ReadCatalogAsync(ctx, ct);
+            var e = Find(c, pr.GetValue(hubId)!);
+            if (e.Runtime != "definition" || e.Definition is null)
+                throw new CliException(ExitCodes.Usage, "NOT_A_DEFINITION", $"{e.Id} is a connector you run yourself: `ino hub get {e.Id}` shows how to run it.");
+            if (e.Definition.Shape is "marketing" or "posFile")
+                throw new CliException(ExitCodes.Usage, "NOT_INSTALLABLE", e.Definition.Shape == "marketing"
+                    ? $"{e.Id} is a marketing tool package: `ino hub get {e.Id} --as-own local_<name>`, save it, then `ino marketing connect --definition …`."
+                    : $"{e.Id} is a POS file format: `ino hub get {e.Id} --as-own local_<name>`, save it, then pin it to a channel in Power Apps.");
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var target = InoLogin.TargetOf(prof.BaseUrl);
+            var dir = Directory.CreateTempSubdirectory("ino-hub-").FullName;
+            byte[] raw;
+            HubTool.DownloadedDefinition got;
+            try
+            {
+                got = await HubTool.GetDefinitionAsync(ctx, e, Path.Combine(dir, "connector.json"), pr.GetValue(hiAs), ct);
+                raw = await File.ReadAllBytesAsync(got.File, ct);
+            }
+            finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+            JsonNode? saved = null;
+            for (var attempt = 1; ; attempt++)      // saving is idempotent on (id, version, content)
+            {
+                try { saved = await InoLogin.ManageRawAsync(ctx, name, target, "connector-packages", raw, ct); break; }
+                catch (Exception x) when (attempt < 3 && (x is HttpRequestException || x is TaskCanceledException && !ct.IsCancellationRequested || x is CliException { Code: "UNAVAILABLE" or "TEMPORARILY_UNAVAILABLE" }))
+                { await ctx.Delay(TimeSpan.FromSeconds(2 * attempt), ct); }
+            }
+            var (id, version) = (saved?["id"]?.ToString() ?? got.Id, saved?["version"]?.ToString() ?? got.Version);
+            var body = InstallBody(pr);
+            var preview = await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Post, PackagePath(id, version, "preview"), body.DeepClone(), null, ct);
+            var test = c.SignedByTryino ? "" : "TEST catalog, not signed by Tryino.\n";
+            var summary = $"{test}{e.Name} ({e.Id} {e.Version}, SHA-256 checked) saved as {id} {version}.\n" + AccessText(preview);
+            if (!pr.GetValue(piYes))
+                throw new CliException(ExitCodes.Usage, "CONFIRM", summary + "\nNothing was installed. Run again with --yes to install it with exactly this access.");
+            body["accessHash"] = preview?["accessHash"]?.DeepClone() ?? throw new CliException(ExitCodes.Business, "NO_PREVIEW", "Ino returned no access summary.");
+            var idempotency = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                $"ino-package-install|{target.Tenant}|{id}|{version}|{body.ToJsonString()}")));
+            JsonNode? data = null;
+            for (var attempt = 1; ; attempt++)
+            {
+                try { data = await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Post, PackagePath(id, version, "install"), body, idempotency, ct); break; }
+                catch (Exception x) when (attempt < 3 && (x is HttpRequestException || x is TaskCanceledException && !ct.IsCancellationRequested
+                    || x is CliException { Code: "UNAVAILABLE" or "TEMPORARILY_UNAVAILABLE" or "IN_PROGRESS" }))
+                { await ctx.Delay(TimeSpan.FromSeconds(2 * attempt), ct); }
+            }
+            var created = data?["created"]?.GetValue<bool>() == true && data?["replayed"]?.GetValue<bool>() != true;
+            Write(ctx, pr.GetValue(json), data ?? new JsonObject(), summary + "\n" + (created
+                ? $"Installed {id} {version} as {data?["id"]}. It is your package now: a later Hub version is a new install (`ino connector package list` shows when the Hub has one)."
+                : $"Already installed: {data?["id"]} (the same request was installed before)."));
+        });
         var subDir = new Option<string?>("--dir") { Description = "Connector project folder (default: current folder)" };
         var subCompany = new Option<string>("--company") { Description = "Your company", Required = true };
         var subName = new Option<string>("--contact-name") { Description = "Who Tryino should contact", Required = true };
@@ -1881,7 +2257,7 @@ public static class Commands
                     (manifest.Kind == "marketing" ? " Marketing connectors are reviewed once the marketing kit (P1c) is out." : ""));
             }
         });
-        hub.Subcommands.Add(hubList); hub.Subcommands.Add(hubShow); hub.Subcommands.Add(hubGet); hub.Subcommands.Add(hubSubmit);
+        hub.Subcommands.Add(hubList); hub.Subcommands.Add(hubShow); hub.Subcommands.Add(hubGet); hub.Subcommands.Add(hubInstall); hub.Subcommands.Add(hubSubmit);
         root.Subcommands.Add(hub);
 
         // ---------------------------------------------------------------- mcp
@@ -2046,6 +2422,26 @@ public static class Commands
         var sum = data["summary"];
         sb.Append($"{sum?["todo"]} to do, {sum?["warn"]} to check, {sum?["ok"]} done.");
         if (sum?["unknown"]?.GetValue<int>() is > 0 and var unknown) sb.Append($" {unknown} could not be read right now.");
+        return sb.ToString();
+    }
+
+    /// <summary>P1.4b-2: the tier preview as lines (counts only; no member names).</summary>
+    internal static string ImpactText(JsonObject? r)
+    {
+        if (r is null) return "";
+        var sb = new System.Text.StringBuilder("Effect on members (the engine's own evaluation, as of now):\n");
+        foreach (var m in r["movements"] as JsonArray ?? [])
+            sb.AppendLine(m?["action"]?.ToString() switch
+            {
+                "GraceStarted" => $"  {m["members"]} member(s) of {Safe(m["to"])} enter grace",
+                "Removed" => $"  {m["members"]} member(s) lose their tier",
+                var a => $"  {m?["members"]} member(s): {Safe(a)} → {Safe(m?["to"])}",
+            });
+        foreach (var g in r["grants"] as JsonArray ?? [])
+            sb.AppendLine($"  {g?["vouchers"]} voucher(s) of {Safe(g?["benefit"])} ({Safe(g?["tier"])}){(g?["maxFaceValue"] is JsonValue fv ? $", up to {fv} face value" : "")}, {Safe(g?["when"])}");
+        foreach (var l in r["locked"] as JsonArray ?? []) sb.AppendLine($"  {l?["members"]} member(s) locked in {Safe(l?["tier"])}");
+        if ((r["movements"] as JsonArray ?? []).Count == 0 && (r["grants"] as JsonArray ?? []).Count == 0) sb.AppendLine("  No member moves and no voucher is issued.");
+        foreach (var n in r["notes"] as JsonArray ?? []) sb.AppendLine("! " + Safe(n));
         return sb.ToString();
     }
 

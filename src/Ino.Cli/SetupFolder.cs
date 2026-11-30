@@ -15,8 +15,9 @@ namespace Ino.Cli;
 /// </summary>
 public static partial class SetupFolder
 {
-    public const string Manifest = "ino.yaml", Program = "program/program.yaml", Tiers = "program/tiers.yaml", Channels = "channels/settings.yaml";
-    public static readonly IReadOnlyList<string> Files = [Manifest, Program, Tiers, Channels];
+    public const string Manifest = "ino.yaml", Program = "program/program.yaml", Tiers = "program/tiers.yaml", Channels = "channels/settings.yaml",
+        Webhooks = "webhooks/webhooks.yaml";
+    public static readonly IReadOnlyList<string> Files = [Manifest, Program, Tiers, Channels, Webhooks];
 
     static readonly ISerializer Yaml = new SerializerBuilder()
         .WithQuotingNecessaryStrings()
@@ -67,6 +68,8 @@ public static partial class SetupFolder
         if (Exported("program") && export["program"] is JsonObject program) Put(Program, "Program settings", Plain(program));
         if (Exported("tiers") && export["tiers"] is JsonObject tiers) Put(Tiers, "Tiers and tier benefits", Plain(tiers));
         if (Exported("channels") && export["channels"] is JsonArray channels) Put(Channels, "Channel settings", Plain(new JsonObject { ["channels"] = channels.DeepClone() }));
+        // Webhook URLs are secrets: the file has the host and a SHA-256 of the URL; `ino apply` asks for the URL of a new endpoint.
+        if (Exported("webhooks") && export["webhooks"] is JsonArray hooks) Put(Webhooks, "Webhook endpoints (console)", Plain(new JsonObject { ["webhooks"] = hooks.DeepClone() }));
         // A section that is no longer exported must not keep an old file (no file = not managed); our fixed files only.
         foreach (var f in Files.Where(f => f != Manifest && !written.Contains(f)))
             if (File.Exists(Path.Combine(root, f))) File.Delete(Path.Combine(root, f));

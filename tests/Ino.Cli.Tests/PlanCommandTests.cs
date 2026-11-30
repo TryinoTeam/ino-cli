@@ -12,13 +12,16 @@ public class PlanCommandTests
     const string Base = """
         {"schemaVersion":1,"tenant":"tabc1234","environment":"test","exportedAt":"2026-11-27T12:00:00Z",
          "sections":{"program":{"exported":true},"tiers":{"exported":true,"benefits":{"exported":true}},"channels":{"exported":true},
-                     "webhooks":{"exported":false,"reason":"Not exported yet."}},
+                     "webhooks":{"exported":true},"translations":{"exported":false,"reason":"Not managed."}},
          "program":{"values":{"name":"Harbor Rewards","pointvalue":0.01,"roundingmode":"HALF_UP","programstatus":"DRAFT","earnrateoverrides":"SHOES:2:10;BAGS:1:5",
                               "smsverificationrequired":false,"maxredeempercent":null},
                     "notExported":["pointpendingdays"],"needsTargetCredentials":["smsverificationrequired"]},
          "tiers":{"tiers":[{"tiercode":"GOLD","name":"Gold","rank":2,"rule":"{\"op\":\"AND\",\"children\":[]}"}],
                   "benefits":[{"name":"Birthday","benefittype":"VOUCHER","value":10,"tier":"GOLD","voucherBatch":"WELCOME10","voucherBatchLinked":true}]},
          "channels":[{"code":"STORE_TILLS","backdateDays":14,"walletPercent":25,"walletCap":null}],
+         "webhooks":[{"name":"CRM sync","description":null,"channelCode":"ADMIN","host":"hooks.example.test","urlSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","events":"all",
+                       "originChannels":[],"storeIds":[],"signatureScheme":"BOTH","timeoutMs":10000,"maxConcurrency":4,"maxBacklog":10000,
+                       "backlogMaxAgeHours":168,"paused":false,"credential":null}],
          "references":{"segments":[],"stores":[],"brands":[],"categories":[],"products":[],"voucherBatches":["WELCOME10"]},
          "warnings":[],
          "fieldTypes":{"program":{"name":"String","pointvalue":"Decimal","roundingmode":"Picklist","programstatus":"Picklist","earnrateoverrides":"String",
@@ -73,7 +76,9 @@ public class PlanCommandTests
         var (code, output, err) = await h.Run("--profile", "dev", "plan", dir);
         Assert.True(code == ExitCodes.Ok, err);
         Assert.Contains("No changes.", output);
-        Assert.Contains("webhooks: not managed", output);
+        Assert.Contains("translations: not managed", output);
+        Assert.Contains("webhooks: no change", output);
+        Assert.DoesNotContain("https://", File.ReadAllText(Path.Combine(dir, "webhooks/webhooks.yaml")));
         // The same values written differently by the firm: trailing zeros, earn-rate order and case, rule spacing.
         f.Export["program"]!["values"]!["pointvalue"] = JsonValue.Create(0.0100m);
         f.Export["program"]!["values"]!["earnrateoverrides"] = "bags:1.0:5; SHOES:2:10";
@@ -122,6 +127,34 @@ public class PlanCommandTests
         var (_, human, _) = await h.Run("--profile", "dev", "plan", dir);
         Assert.Contains("~ pointvalue: 0.01 → 0.02", human);
         Assert.Contains("Nothing was changed.", human);
+    }
+
+    [Fact]
+    public async Task Webhooks_match_by_url_hash_and_a_new_one_needs_its_url_at_apply()
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        // The firm since: the endpoint renamed, listening to two events only, plus one the folder does not have.
+        f.Export["webhooks"]![0]!["name"] = "CRM sync (old)";
+        f.Export["webhooks"]![0]!["events"] = JsonNode.Parse("""["member.created","member.updated"]""");
+        f.Export["webhooks"]!.AsArray().Add(JsonNode.Parse("""{"name":"Extra","channelCode":"ADMIN","host":"x.test","urlSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","events":"all","originChannels":[],"storeIds":[],"signatureScheme":"BOTH","timeoutMs":10000,"maxConcurrency":4,"maxBacklog":10000,"backlogMaxAgeHours":168,"paused":false,"credential":null}"""));
+        // The folder gets an endpoint the firm does not have.
+        File.AppendAllText(Path.Combine(dir, "webhooks/webhooks.yaml"), "- name: New\n  host: new.test\n  urlSha256: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n  events: all\n");
+        var (code, output, err) = await h.Run("--profile", "dev", "plan", dir, "--json");
+        Assert.True(code == ExitCodes.Ok, err);
+        var plan = JsonNode.Parse(output)!;
+        var changes = plan["changes"]!.AsArray().Select(c => $"{c!["key"]}|{c["field"]}|{c["action"]}|{c["from"]}|{c["to"]}").ToList();
+        Assert.Contains("CRM sync (ADMIN, aaaaaaaa)|name|change|CRM sync (old)|CRM sync", changes);
+        Assert.Contains("CRM sync (ADMIN, aaaaaaaa)|events|change|[member.created,member.updated]|all", changes);
+        Assert.Contains("Extra (ADMIN, bbbbbbbb)||remove||", changes);
+        Assert.Contains(changes, c => c.StartsWith("New (ADMIN, cccccccc)") && c.Contains("|add|"));
+        Assert.Contains(plan["warnings"]!.AsArray(), w => w!.ToString().Contains("will ask for its URL"));
+
+        // The same receiver under another channel is another endpoint, not a duplicate (review P1.2b K1).
+        f.Export["webhooks"]!.AsArray().Add(JsonNode.Parse(f.Export["webhooks"]![0]!.ToJsonString().Replace("\"ADMIN\"", "\"STORE_TILLS\"")));
+        var two = JsonNode.Parse((await h.Run("--profile", "dev", "plan", dir, "--json")).Out)!;
+        Assert.Contains(two["changes"]!.AsArray(), c => c!["key"]!.ToString().Contains("STORE_TILLS") && c["action"]!.ToString() == "remove");
+        Assert.DoesNotContain(two["warnings"]!.AsArray(), w => w!.ToString().Contains("same channel and URL"));
     }
 
     [Fact]

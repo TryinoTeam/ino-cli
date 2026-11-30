@@ -1,0 +1,53 @@
+---
+name: ino-setup
+description: Set up an Ino Loyalty program end to end with the `ino` CLI - read what is missing, ask the firm's business questions, write the setup folder, plan and apply it on the TEST firm, run the acceptance scenarios, check go-live readiness, and promote to the live firm only after the person approves. Use when someone says "let's set up our loyalty program", "configure Ino for our stores", "copy test to live", or asks what is left before going live.
+---
+
+# Setting up an Ino Loyalty program
+
+Work on the **test firm** until everything passes. The live firm is changed only by `ino promote`, and only after the person has read the plan and typed the live firm's code. Never type that code for them, and never run `promote` on your own initiative.
+
+## 1. Read the state
+- `ino login` (once per firm; the person signs in with their own Microsoft account). Writes on a test firm need `--scopes "offline_access docs:read integration:read integration:write connector:install"`.
+- `ino setup --json` lists the steps (program, tiers, catalog, channels, campaigns, webhooks) and what each one is missing. Start from the first step that is not done.
+- `ino doctor --go-live --json` says what blocks going live (approvers, signature version, IP limits, failing webhooks).
+
+## 2. Ask the business questions (do not guess)
+Ask the person, one topic at a time, and write down their answers:
+- **Program:** point value (for example 1 point = 0.01 USD), how long points stay valid, the largest share of a basket points may pay, rounding.
+- **Tiers:** names, how a member gets in (spend or orders in a window), grace days when a member falls below, what each tier gives (point multiplier, extra discount, vouchers on entry or every N days).
+- **Returns:** whether points earned on returned items come back.
+- **Channels:** which systems send sales (web shop, store tills through a central server), how many days late an offline sale may arrive, how much of a balance a till may spend offline.
+- **Webhooks:** which systems need events (CRM, marketing tool) and which events.
+Use English and USD in examples and test data, with fictional names.
+
+## 3. Write the folder, plan, apply
+- `ino init ino-setup` writes the firm's current setup as files (`program/program.yaml`, `program/tiers.yaml`, `channels/settings.yaml`, `webhooks/webhooks.yaml`). Edit those files; do not create other formats.
+- Webhook URLs are secrets: the folder keeps only `host` and `urlSha256`. For a new endpoint put its URL in a file the person keeps (`INO_WEBHOOK_URL_<first 8 of urlSha256>=https://…`) and pass `--webhook-urls`. Signing secrets of new endpoints go to `--webhook-secrets <new file>` (mode 0600); never print them.
+- `ino plan ino-setup` shows every difference and changes nothing. Read it back to the person in plain words.
+- `ino apply ino-setup` writes the test firm as the signed-in person (each change is in Power Apps → Developers → audit log).
+  - Tier changes that move members or issue vouchers show a preview first ("12 members: Downgrade → SILVER", "300 vouchers, up to 6,000 face value"). Show the preview to the person; add `--allow-member-impact` only after they agree.
+  - Removing a tier or benefit makes it inactive (history stays); a removed tier with members locked in it is refused.
+  - Fields `apply` cannot write are listed as "Not applied … (Power Apps)": tell the person where to change them.
+- Run `ino plan ino-setup` again: it should say "No changes."
+
+## 4. Acceptance scenarios
+- Write scenarios in `ino-setup/tests/*.yaml` for the person's real cases: earning on an order, spending points, a return, an offline (backdated) sale, entering a tier.
+
+```yaml
+name: Earn on a first order
+steps:
+- call: customer.create
+  body: { customerId: "m-${run}", firstName: Avery, lastName: Collins }
+- call: transaction.create
+  body: { customerId: "m-${run}", transactionId: "t-${run}", totalAmount: 120 }
+  expect: { status: 200, responseCode: SUCCESS, data.pointsEarned: 120 }
+  save: { tx: data.transactionId }
+```
+- `ino api describe <operation>` shows each operation's body. `${run}` is new on every run; `save` keeps a value for later steps as `${name}`.
+- `ino test run ino-setup/tests` runs them with the channel profile (a test firm's API key; `ino keys create --channel <code> --save-profile <name>`). A failure names the step, the field, and expected vs actual. Use `ino logs tail --outcome failed` to see why the engine refused a call, then fix the setup (not the expectation) when the setup is wrong.
+
+## 5. Go live
+- `ino doctor --go-live` must show nothing blocking. Fix approvers and roles in Power Apps; the person does that.
+- `ino login` on the **live** profile with `--scopes "offline_access docs:read integration:read integration:write:live"` (the token lasts 15 minutes).
+- `ino promote ino-setup --to <live profile>` shows the plan and the member preview for the live firm, then asks the person to type the live firm's code. API keys and secrets are never copied: create live keys with the person. New webhook endpoints start paused on the live firm; the person resumes each in Power Apps → Developers after checking its receiver.

@@ -132,4 +132,93 @@ public class HubDefinitionTests
         using var g = With(Envelope(File1, e => e["source"]!["mirror"] = $"https://gitlab.com/TryinoTeam/hub-{Id}"), new(File1));
         Assert.DoesNotContain(Id, (await g.Run("hub", "list")).Out);
     }
+
+    // ------------------------------------------------------------------ H1c: `ino hub install`
+
+    static readonly byte[] Shop = Encoding.UTF8.GetBytes("""
+        { "id": "harborlane_harbor-pos", "name": "Harbor Shop", "vendor": "Harbor Lane", "category": "ECOMMERCE", "version": "1.2.0", "schemaVersion": 1,
+          "supportLevel": "community", "description": "Orders from Harbor Shop", "settings": [] }
+        """);
+
+    static string Jwt(object claims) => "e30." + Convert.ToBase64String(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(claims))).TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".sig";
+
+    [Fact]
+    public async Task Hub_install_saves_the_checked_file_as_own_shows_its_access_and_installs_only_with_yes()
+    {
+        var env = Envelope(Shop, e => { e["definition"]!["shape"] = "connector"; e["definition"]!["category"] = "ECOMMERCE"; e["category"] = "ECOMMERCE"; });
+        using var h = With(env, new(Shop));
+        var saved = new List<string>();
+        var installs = new List<(string Key, JsonNode Body)>();
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = "test", name = "Dana Whitfield", scope = "offline_access integration:read integration:write connector:install", exp = 1900000000 })}}","refresh_token":"rt-1"}""");
+            if (path == "/t/tabc1234/manage/v1/connector-packages")
+            {
+                saved.Add(Encoding.UTF8.GetString(body));
+                return RouteHandler.Json("""{"data":{"id":"local_harbor-shop","version":"1.2.0","sha256":"ab","created":true}}""");
+            }
+            if (path.EndsWith("/preview"))
+                return RouteHandler.Json("""{"data":{"id":"local_harbor-shop","version":"1.2.0","sha256":"abcdef0123456789","host":"api.harbor.example","accessHash":"h-1","access":{"events":["points.earned"]}}}""");
+            if (path.EndsWith("/install"))
+            {
+                installs.Add((req.Headers.GetValues("Idempotency-Key").Single(), JsonNode.Parse(Encoding.UTF8.GetString(body))!));
+                return RouteHandler.Json("""{"data":{"id":"inst-1","created":true}}""");
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+
+        var (code, _, err) = await h.Run("--profile", "dev", "hub", "install", Id, "--as", "local_harbor-shop");
+        Assert.Equal(ExitCodes.Usage, code);                                  // without --yes: saved and previewed, never installed
+        Assert.Contains("calls host      api.harbor.example", err);
+        Assert.Contains("SHA-256 checked", err);
+        Assert.Empty(installs);
+        var own = JsonNode.Parse(Assert.Single(saved))!;
+        Assert.Equal("local_harbor-shop", own["id"]!.ToString());               // saved under the firm's own id, otherwise the catalog's bytes
+
+        (code, var output, err) = await h.Run("--profile", "dev", "hub", "install", Id, "--as", "local_harbor-shop", "--yes", "--name", "Harbor web");
+        Assert.True(code == ExitCodes.Ok, err + output);
+        var (key, sent) = Assert.Single(installs);
+        Assert.Equal(("h-1", "Harbor web"), (sent["accessHash"]!.ToString(), sent["name"]!.ToString()));
+        Assert.Matches("^[a-f0-9]{64}$", key);                               // derived from the request: a rerun returns the same installation
+        Assert.Contains("Installed local_harbor-shop 1.2.0 as inst-1", output);
+    }
+
+    [Fact]
+    public async Task Hub_install_refuses_a_changed_file_before_anything_is_saved()
+    {
+        var env = Envelope(Shop, e => { e["definition"]!["shape"] = "connector"; e["definition"]!["category"] = "ECOMMERCE"; e["category"] = "ECOMMERCE"; });
+        var tampered = Shop.ToArray();
+        tampered[^3] ^= 0x01;
+        using var h = With(env, new(tampered));
+        var calls = 0;
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = "test", name = "Dana Whitfield", scope = "offline_access integration:read integration:write connector:install", exp = 1900000000 })}}","refresh_token":"rt-1"}""");
+            calls++;
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+        var (code, _, err) = await h.Run("--profile", "dev", "hub", "install", Id, "--as", "local_harbor-shop", "--yes");
+        Assert.NotEqual(ExitCodes.Ok, code);
+        Assert.Contains("SHA-256", err);
+        Assert.Equal(0, calls);                                               // nothing reached the firm
+    }
 }
