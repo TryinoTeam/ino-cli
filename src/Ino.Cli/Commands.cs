@@ -1129,7 +1129,7 @@ public static class Commands
                 foreach (var op in tierOps)
                     if (op.Op == "change")
                         foreach (var f in op.Values.Select(kv => kv.Key))
-                            ctx.Out.WriteLine($"  ~ {Safe(op.Label)}.{Safe(f)}: {Safe(op.Expected[f]?.ToJsonString(Readable) ?? "(empty)")} → {Safe(op.Values[f]?.ToJsonString(Readable) ?? "(empty)")}");
+                            ctx.Out.WriteLine($"  ~ {Safe(op.Label)}.{Safe(f)}: {Value(op.Expected[f], "(empty)")} → {Value(op.Values[f], "(empty)")}");
                     else ctx.Out.WriteLine(op.Op switch
                     {
                         "add" => $"  + {Safe(op.Label)} (add)",
@@ -1138,11 +1138,11 @@ public static class Commands
                     });
                 foreach (var op in channelOps)
                     foreach (var (f, v) in op["values"]!.AsObject())
-                        ctx.Out.WriteLine($"  ~ channels {Safe(op["channel"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString(Readable) ?? "(default)")} → {Safe(v?.ToJsonString(Readable) ?? "(default)")}");
+                        ctx.Out.WriteLine($"  ~ channels {Safe(op["channel"])}.{Safe(f)}: {Value(op["expected"]![f], "(default)")} → {Value(v, "(default)")}");
                 foreach (var op in webhookOps)
                     if (op["op"]!.ToString() == "add") ctx.Out.WriteLine($"  + webhooks {Safe(op["label"])} (new endpoint; a signing secret is issued)");
                     else foreach (var (f, v) in op["values"]!.AsObject())
-                        ctx.Out.WriteLine($"  ~ webhooks {Safe(op["label"])}.{Safe(f)}: {Safe(op["expected"]![f]?.ToJsonString(Readable) ?? "(empty)")} → {Safe(v?.ToJsonString(Readable) ?? "(empty)")}");
+                        ctx.Out.WriteLine($"  ~ webhooks {Safe(op["label"])}.{Safe(f)}: {Value(op["expected"]![f], "(empty)")} → {Value(v, "(empty)")}");
             }
             JsonObject TierBody()
             {
@@ -2504,6 +2504,10 @@ public static class Commands
 
     /// <summary>JSON as people read it in `ino apply`'s list: quotes and non-ASCII letters as they are, not \u escapes (E2E TR re-test 20).</summary>
     static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>A value in `ino apply`'s list as `ino plan` shows it: text as it is (a tier rule reads as its JSON), anything else as JSON.</summary>
+    internal static string Value(JsonNode? n, string empty) =>
+        n is null ? empty : n is JsonValue v && v.TryGetValue<string>(out var text) ? Safe(JsonValue.Create(text)) : Safe(JsonValue.Create(n.ToJsonString(Readable)));
 
     /// <summary>Text from the engine that callers or firm admins wrote (paths, channels, errors): control characters never reach the terminal (review MC1 1).</summary>
     internal static string Safe(JsonNode? n) => n is null ? "" : new string(n.ToString().Select(c => char.IsControl(c) ? '?' : c).ToArray());

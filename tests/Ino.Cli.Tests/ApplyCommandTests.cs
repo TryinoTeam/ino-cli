@@ -370,4 +370,13 @@ public class ApplyCommandTests
     [InlineData("""{"movements":[],"grants":[],"locked":[{"tier":"GOLD","members":1}]}""", false)]
     public void A_preview_without_effect_needs_no_flag(string report, bool none) =>
         Assert.Equal(none, Commands.NoEffect(JsonNode.Parse(report) as JsonObject));
+
+    [Fact]      // E2E TR re-test 20: apply shows a tier rule as the plan does, not as an escaped JSON string
+    public void Apply_values_read_like_the_plan()
+    {
+        Assert.Equal("""{"op":"AND","children":[]}""", Commands.Value(JsonValue.Create("""{"op":"AND","children":[]}"""), "(empty)"));
+        Assert.Equal("Son 12 ayda 4.500 TL", Commands.Value(JsonValue.Create("Son 12 ayda 4.500 TL"), "(empty)"));
+        Assert.Equal("4500", Commands.Value(JsonValue.Create(4500), "(empty)"));
+        Assert.Equal("(default)", Commands.Value(null, "(default)"));
+    }
 }
