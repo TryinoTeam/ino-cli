@@ -211,8 +211,9 @@ Find the member by one of `customerCode`, `mobilePhone`, `cardNumber` or `email`
 { "requestId": "...", "fullName": "Jane Doe", "mobilePhone": "+15550001234", "email": "jane@example.com" }
 ```
 `mobilePhone` is required. Response includes `customerId`, `cardNumber`, and — for the register flow — `needsVerification` +
-`verificationId` (used in `.confirm` with the SMS code). A new member gets no welcome points from the engine yet: the program's
-`welcomebonuspoints` is not applied (give a first-purchase campaign instead).
+`verificationId` (used in `.confirm` with the SMS code). A new member gets the program's welcome points
+(`welcomebonuspoints`) once, with the program's expiry and a `points.earned` event whose campaign code is `WELCOME`; a member who already
+existed gets none.
 
 **Existing members (since 2026-11-19).** If the phone or email already belongs to a member, the channel does not get that
 member directly. When SMS verification is required for registration, the code goes to the phone **on the membership** (not the phone you sent):

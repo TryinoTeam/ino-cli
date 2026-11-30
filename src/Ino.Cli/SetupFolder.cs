@@ -139,7 +139,7 @@ public static partial class SetupFolder
         "defaultpointvaliddays" => "days a point stays valid, with DAYS_AFTER_EARN", "expirymode" => "when points expire",
         "expiryyearendmonths" => "extra months after year end", "expirynotifyenabled" => "notice before expiry", "expirynotifydays" => "days of notice before expiry",
         "maxredeempercent" => "largest share of an order points may pay, %", "maxdiscountpercent" => "limit on all campaign discounts together, %",
-        "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points for joining; not applied by the engine yet",
+        "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points a new member gets once",
         "baseearnenabled" => "earn on every purchase", "earnpoints" => "points earned per amount", "earnperamount" => "amount that earns them",
         "earnexcludedcategories" => "categories that earn nothing", "earnexcludedproducts" => "products that earn nothing", "earnrateoverrides" => "category earn rates",
         "pointpendingdays" => "days before new points can be spent", "conflictmode" => "campaigns that cannot combine", "programstatus" => "program published",

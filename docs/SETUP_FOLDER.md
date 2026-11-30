@@ -22,7 +22,7 @@ Points and money:
 | `minredeempoints` | Fewest points a member may spend at once. | whole number |
 | `maxredeempercent` | Largest share of an order that points may pay. 50 = points pay at most half. | percent |
 | `maxdiscountpercent` | Safety limit on all campaign discounts together, as a share of the basket. Not about points. Empty or 100 = no limit. | percent |
-| `welcomebonuspoints` | Kept for the future: the engine does not give welcome points yet. Use a FIRST_PURCHASE campaign instead. | number |
+| `welcomebonuspoints` | Points a member gets once when Ino creates the membership (channel `customer.create`, SMS registration, Power Apps, storefront sign-up), with the program's expiry. Not for members brought over from another system or members who already existed. 0 or empty = none. | whole number |
 | `shippingcost` | Average cost of one delivery. Reports only (free-shipping benefits are valued with it). | amount |
 | `defaulttimezone` | Time zone for campaign dates and day boundaries. | IANA name, e.g. Europe/Istanbul |
 
