@@ -16,7 +16,7 @@ namespace Ino.Cli;
 public static class InoLogin
 {
     public const string ClientId = "ino-cli";
-    public const string DefaultScopes = "offline_access docs:read integration:read";
+    public const string DefaultScopes = "offline_access docs:read integration:read loyalty:read";
 
     public sealed record Target(Uri Issuer, string Tenant);
     public sealed record Session(string AccessToken, string RefreshToken, JsonObject Claims);
