@@ -23,6 +23,8 @@ Points and money:
 | `maxredeempercent` | Largest share of an order that points may pay. 50 = points pay at most half. | percent |
 | `maxdiscountpercent` | Safety limit on all campaign discounts together, as a share of the basket. Not about points. Empty or 100 = no limit. | percent |
 | `welcomebonuspoints` | Points a member gets once when Ino creates the membership (channel `customer.create`, SMS registration, Power Apps, storefront sign-up), with the program's expiry. Not for members brought over from another system or members who already existed. 0 or empty = none. | whole number |
+| `welcomebonusrelease` | When the welcome points are given: `IMMEDIATELY` (on joining; also when empty), `AFTER_FIRST_PURCHASE` (when the first purchase is recorded; with `pointpendingdays`, when that purchase's points are released), `AFTER_DAYS` (`welcomebonusdelaydays` after joining). A waiting bonus is not in the balance until it is given; its expiry counts from that day. | option |
+| `welcomebonusdelaydays` | Days to wait with `AFTER_DAYS` (1–365). Without it, `AFTER_DAYS` gives the points on joining. | whole number |
 | `shippingcost` | Average cost of one delivery. Reports only (free-shipping benefits are valued with it). | amount |
 | `defaulttimezone` | Time zone for campaign dates and day boundaries. | IANA name, e.g. Europe/Istanbul |
 
@@ -137,7 +139,7 @@ steps:
 ```
 
 - `expect`: `status` is the HTTP status; other keys are paths in the answer (`a.b`, `items.0.code`), compared as values (100 = 100.0).
-- `save`: `name: path` keeps a value from the answer for later steps as `${name}`.
+- `save`: `name: path` keeps a value from the answer for later steps as `${name}`, in `body` and in `expect` (`customerId: "${member}"`).
 - Values: `${run}` is new on every run, `${digits}` is 8 digits that are new on every run (`+9055${digits}` is a 10-digit Turkish mobile number, new
   on every run, so each run makes a new member), `${uuid}` is a new GUID wherever it is written. A step without `requestId` gets a new one.
 - Field names are the channel's (REALTIME_API.md §4); success is HTTP 200, `ResponseCode` comes only with errors.

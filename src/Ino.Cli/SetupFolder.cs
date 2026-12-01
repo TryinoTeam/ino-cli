@@ -140,6 +140,7 @@ public static partial class SetupFolder
         "expiryyearendmonths" => "extra months after year end", "expirynotifyenabled" => "notice before expiry", "expirynotifydays" => "days of notice before expiry",
         "maxredeempercent" => "largest share of an order points may pay, %", "maxdiscountpercent" => "limit on all campaign discounts together, %",
         "minredeempoints" => "fewest points spent at once", "roundingmode" => "rounding of points", "welcomebonuspoints" => "points a new member gets once",
+        "welcomebonusrelease" => "when the welcome points are given", "welcomebonusdelaydays" => "days before the welcome points are given",
         "baseearnenabled" => "earn on every purchase", "earnpoints" => "points earned per amount", "earnperamount" => "amount that earns them",
         "earnexcludedcategories" => "categories that earn nothing", "earnexcludedproducts" => "products that earn nothing", "earnrateoverrides" => "category earn rates",
         "pointpendingdays" => "days before new points can be spent", "conflictmode" => "campaigns that cannot combine", "programstatus" => "program published",

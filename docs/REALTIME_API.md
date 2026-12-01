@@ -213,7 +213,8 @@ Find the member by one of `customerCode`, `mobilePhone`, `cardNumber` or `email`
 `mobilePhone` is required. Response includes `customerId`, `cardNumber`, and — for the register flow — `needsVerification` +
 `verificationId` (used in `.confirm` with the SMS code). A new member gets the program's welcome points
 (`welcomebonuspoints`) once, with the program's expiry and a `points.earned` event whose campaign code is `WELCOME`; a member who already
-existed gets none.
+existed gets none. The program decides when (`welcomebonusrelease`): on joining, after the first purchase, or some days later; until then the
+points are not in the balance and no event is sent.
 
 **Existing members (since 2026-11-19).** If the phone or email already belongs to a member, the channel does not get that
 member directly. When SMS verification is required for registration, the code goes to the phone **on the membership** (not the phone you sent):
