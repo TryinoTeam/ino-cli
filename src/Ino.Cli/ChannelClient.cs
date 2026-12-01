@@ -208,6 +208,7 @@ public sealed class ChannelClient(Connection conn, HttpMessageHandler? handler =
         401 => "401 = key, secret, channel code, clock (±300 s) or signature. Signed calls on this profile pause for 60 s: 30 failures a minute block your IP (and others behind the same address). Run `ino doctor`.",
         403 => "403 = the key may not call this (operation list, scope such as events/webhooks/jobs) or your IP is not allowed. Check the key in Settings → Developers → API keys.",
         429 => "429 = rate limit; wait before the next call.",
+        503 => "503 = the engine is starting or a service it needs is down; retry in a few seconds. It does not count towards the IP block.",
         _ => null,
     };
 

@@ -136,7 +136,9 @@ public static class Commands
         var yes = new Option<bool>("--yes", "-y") { Description = "Confirm a write on a live profile (together with --live)" };
         var live = new Option<bool>("--live") { Description = "Say that you mean the live environment (needed with --yes for live writes)" };
         var allowUnknown = new Option<bool>("--allow-unknown") { Description = "Send an operation this CLI version does not know (treated as a write)" };
-        var call = new Command("call", "Call one operation (signed with signature v2). The body's field names follow your channel's mapping") { callArg, data, yes, live, allowUnknown };
+        var call = new Command("call", "Call one operation (signed with signature v2). The body's field names follow your channel's mapping.\n"
+            + "Exit code: 0 success, 1 other error (400 PARAMETER_ERROR, 5xx), 2 usage, 3 key or permission (401/403), 4 not found (404), "
+            + "5 conflict (409, a repeated requestId), 6 rate limit (429), 7 network or timeout") { callArg, data, yes, live, allowUnknown };
         Bind(call, async pr =>
         {
             var op = pr.GetValue(callArg)!;

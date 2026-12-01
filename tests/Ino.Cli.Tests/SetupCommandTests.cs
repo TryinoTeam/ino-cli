@@ -58,4 +58,15 @@ public class SetupCommandTests
         var (_, help, _) = await h.Run("setup", "--help");
         Assert.Contains("ino agent setup", help);
     }
+
+    /// <summary>Scripts branch on `ino api call`'s exit code; the help says what each one means (a tester had to find out that 404 is 4 and 400 is 1).</summary>
+    [Fact]
+    public async Task Api_call_help_lists_the_exit_codes()
+    {
+        using var h = new Harness();
+        var (_, help, _) = await h.Run("api", "call", "--help");
+        Assert.Contains("4 not found (404)", help);
+        Assert.Contains("1 other error (400 PARAMETER_ERROR", help);
+        Assert.Contains("503 = the engine is starting", ChannelClient.HintFor(503));
+    }
 }

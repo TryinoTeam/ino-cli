@@ -105,7 +105,7 @@ with `PARAMETER_ERROR` ("The required field 'requestId' is missing"). `ino test 
 
 **Responses.** Which fields a successful answer carries is set by your channel's outbound mapping. With the standard mappings a success is
 HTTP 200 with `httpStatus` and `message` plus the operation's own fields at the top level (for example `pointBalance`, `spendablePoints`,
-`transactionId`; points earned on a sale are in `customer.get360` and the `points.earned` webhook, not in the sale's answer); `ResponseCode` appears on errors (`PARAMETER_ERROR`, `NOT_FOUND`, …). Check success by the HTTP status, not by `ResponseCode`.
+`transactionId`; points earned on a sale are in `customer.get360` and the `points.earned` webhook, not in the sale's answer); `ResponseCode` appears on errors (`PARAMETER_ERROR`, `NOT_FOUND`, …). An error answer still carries the operation's fields with their empty values (a `customer.get360` for an unknown member returns 404 with `pointBalance: 0`), so check success by the HTTP status or `httpStatus`, never by the fields.
 
 ## 4 · Operations
 
@@ -232,8 +232,8 @@ Response includes `isValid`/`voucherMessage` (validate) or `status` (redeem).
 
 ## 5 · Standard error catalog
 
-Every response carries `ResponseCode` (string), `ResponseCodeValue` (its numeric form), `ResponseMessage`,
-`RequestId`, `Data`, `Warnings`. The HTTP status is chosen the same way for every channel using the
+Without an outbound mapping a response carries `ResponseCode` (string), `ResponseCodeValue` (its numeric form), `ResponseMessage`,
+`RequestId`, `Data`, `Warnings`. With a mapping (the standard templates) the answer has the mapped fields, and an error adds `ResponseCode`. The HTTP status is chosen the same way for every channel using the
 standard mapping:
 
 | `ResponseCode` | HTTP status | Meaning | Retryable? |
