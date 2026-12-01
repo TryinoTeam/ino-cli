@@ -1197,7 +1197,8 @@ public static class Commands
                 throw new CliException(ExitCodes.Usage, "CONFIRM_NEEDED", "With --json, add --yes (nothing is asked in JSON mode).");   // review P1.4a K8
             if (!promote && !pr.GetValue(applyYes))
             {
-                ctx.Out.WriteLine("The engine also clears settings the expiry mode does not use; the result lists every change it made.");
+                if (program?.Values.Select(kv => kv.Key.StartsWith("try_", StringComparison.Ordinal) ? kv.Key[4..] : kv.Key).Any(k => k is "expirymode" or "defaultpointvaliddays" or "expiryyearendmonths" or "expirynotifyenabled") == true)
+                    ctx.Out.WriteLine("The engine also clears settings the expiry mode does not use; the result lists every change it made.");
                 ctx.Out.Write($"Apply {programCount + tierOps.Sum(o => o.Op == "change" ? o.Values.Count : 1) + channelOps.Sum(o => o["values"]!.AsObject().Count) + webhookOps.Count} change(s)? [y/N] ");
                 if ((ctx.In.ReadLine() ?? "").Trim().ToLowerInvariant() is not ("y" or "yes")) { ctx.Err.WriteLine("Nothing was changed."); exit = ExitCodes.Business; return; }
             }

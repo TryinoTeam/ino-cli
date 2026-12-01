@@ -277,6 +277,25 @@ public class PlanCommandTests
     }
 
     [Fact]
+    public async Task A_setting_newer_than_the_folder_is_named_and_a_welcome_rule_change_explains_waiting_members()      // E2E TR welcome re-test
+    {
+        var (h, f, dir) = await Folder();
+        using var hh = h;
+        f.Export["fieldTypes"]!["program"]!["welcomebonusrelease"] = "Picklist";
+        f.Export["program"]!["values"]!["welcomebonusrelease"] = "AFTER_FIRST_PURCHASE";
+        var (code, output, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("The firm has program settings the folder does not list; they stay as they are: welcomebonusrelease.", output);
+        Assert.DoesNotContain("Members already waiting", output);
+
+        Edit(dir, "program/program.yaml", "  maxredeempercent: \n", "  maxredeempercent: \n  welcomebonusrelease: IMMEDIATELY\n");
+        (code, output, var err) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.True(code == ExitCodes.Ok, output + err + File.ReadAllText(Path.Combine(dir, "program/program.yaml")));
+        Assert.DoesNotContain("does not list", output);
+        Assert.Contains("Members already waiting for a welcome bonus keep the rule they joined under", output);
+    }
+
+    [Fact]
     public async Task A_channel_with_only_defaults_left_out_of_the_folder_is_no_change()      // E2E TR re-test note
     {
         var (h, f, dir) = await Folder();

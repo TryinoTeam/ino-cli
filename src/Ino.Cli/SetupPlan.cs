@@ -440,6 +440,18 @@ public static class SetupPlan
         if (targetValues is null) r.Warnings.Add("The firm has no active program settings row: every value in the folder would be set.");
         var missing = (target?["notExported"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").ToHashSet(StringComparer.Ordinal);
         Fields("program", "", values, targetValues, types, r, environment: f => !includeEnvironment && EnvironmentFields.Contains(f), notInTarget: missing);
+        // E2E TR welcome re-test: a field newer than the folder is left as the firm has it; say so, or a setting looks managed when it is not.
+        if (targetValues is not null)
+        {
+            var absent = targetValues.Where(kv => !values.ContainsKey(kv.Key) && kv.Value is not null && kv.Value.ToString() is { Length: > 0 }
+                    && (types.Count == 0 || types.ContainsKey(kv.Key)) && (includeEnvironment || !EnvironmentFields.Contains(kv.Key)))
+                .Select(kv => kv.Key).Order(StringComparer.Ordinal).ToList();
+            if (absent.Count > 0)
+                r.Warnings.Add(Printable($"The firm has program settings the folder does not list; they stay as they are: {string.Join(", ", absent)}. " +
+                    "Add them to program.yaml, or run ino init --force into a new folder to see them."));
+        }
+        if (r.Changes.Any(c => c.Section == "program" && c.Field is "welcomebonusrelease" or "welcomebonusdelaydays"))
+            r.Warnings.Add("Members already waiting for a welcome bonus keep the rule they joined under: it is given at their first purchase, or on its day.");
         if (doc.GetValueOrDefault("needsTargetCredentials") is List<object?> creds)
             foreach (var c in creds.OfType<Scalar>().Select(c => c.Text))
                 if (r.Changes.Any(ch => ch.Section == "program" && ch.Field == c && ch.To is not "false" and not "(empty)"))
