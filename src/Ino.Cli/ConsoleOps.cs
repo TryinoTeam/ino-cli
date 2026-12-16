@@ -52,7 +52,7 @@ public static class ConsoleOps
     }
 
     public static JsonObject Find(JsonObject catalog, string name) => Operations(catalog).FirstOrDefault(o => Text(o["name"]) == name)
-        ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"There is no operation {Commands.Safe(JsonValue.Create(name))}.", "`ino console list` shows them all.");
+        ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"There is no operation {Commands.Safe(JsonValue.Create(name))}.", "`ino console list` shows them all, and at its end what only Ino Console does (giving roles, for one).");
 
     static string[] Params(JsonObject o) => o["params"] is JsonArray a ? [.. a.Select(Text)] : [];
 

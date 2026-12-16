@@ -333,6 +333,7 @@ public static class InoLogin
         var message = Text(json, "error_description") ?? Text(json, "message") ?? (error, status) switch
         {
             ("forbidden", _) => "Your role in this environment does not allow this.",
+            ("storage_mode", _) => "This firm keeps this data in Power Apps; do it there.",
             (_, 429) => "Too many calls; wait a minute.",
             (_, >= 500) => "Ino could not do this now; try again in a minute.",
             _ => $"Ino refused this: {error ?? status.ToString()}.",
