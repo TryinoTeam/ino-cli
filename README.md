@@ -17,7 +17,7 @@ ino doctor
 ino api list
 ```
 
-The key and secret come from Power Apps → Settings → Developers → API keys. `ino` keeps them in the system keychain, never in a file. Use a test channel first: on live profiles, writing calls ask for `--live --yes`.
+The key and secret come from Ino Console or Power Apps → Developers → API keys. `ino` keeps them in the system keychain, never in a file. Use a test channel first: on live profiles, writing calls ask for `--live --yes`. A signed-in command that changes a live firm asks you to type the firm's code (or takes it with `--live-firm <code>`).
 
 ## What it does
 
@@ -32,6 +32,7 @@ The key and secret come from Power Apps → Settings → Developers → API keys
 | `ino mcp serve` | A local MCP server for Claude Code, Claude Desktop, Cursor and VS Code |
 | `ino agent setup` | Installs the Ino skills for your AI assistant |
 | `ino docs search` | The API documentation, offline |
+| `ino login --base-url https://api.inoloyalty.com/o/<organization>`, `ino org …` | My Ino, for Organization Admins: your organization's environments, people, roles (yours too: `ino org role grant <env> me <role>`), notices and Organization Admins (no loyalty data) |
 
 Add `--json` to any command for machine-readable output; exit codes are stable (0 ok, 1 business, 2 usage, 3 auth, 4 not found, 5 conflict, 6 rate limited, 7 network).
 

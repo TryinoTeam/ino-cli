@@ -30,6 +30,9 @@ public sealed class CliContext
     /// <summary>Runs an external command (claude mcp add-json); tests replace it.</summary>
     public Func<string, string[], int>? RunProcess { get; init; }
 
+    /// <summary>The live firm's code given with --live-firm, or already typed for this command: a write to that firm is not asked about again.</summary>
+    public string? LiveFirm { get; set; }
+
     public bool IsCi => Env.TryGetValue("CI", out var v) && v is not null && (v.Equals("true", StringComparison.OrdinalIgnoreCase) || v == "1");
     public bool NoColor => Env.TryGetValue("NO_COLOR", out var v) && !string.IsNullOrEmpty(v);
 

@@ -17,20 +17,58 @@ public static class InoLogin
 {
     public const string ClientId = "ino-cli";
     public const string DefaultScopes = "offline_access docs:read integration:read loyalty:read";
+    /// <summary>Ino Console K2.1b2: a My Ino sign-in asks for these (an organization grants nothing else).</summary>
+    public const string OrganizationScopes = "offline_access org:admin";
 
-    public sealed record Target(Uri Issuer, string Tenant);
+    public enum TargetKind { Tenant, Organization }
+
+    /// <summary>
+    /// What a profile signs in to: a firm's environment (…/t/&lt;tenant&gt;) or, K2.1b2, an organization in My Ino (…/o/&lt;organization&gt;).
+    /// A tenant command on an organization profile (and the reverse) stops with a clear message instead of calling the wrong API.
+    /// </summary>
+    public sealed record Target(Uri Issuer, TargetKind Kind, string Id)
+    {
+        public Target(Uri issuer, string tenant) : this(issuer, TargetKind.Tenant, tenant) { }
+
+        public bool IsOrganization => Kind == TargetKind.Organization;
+
+        public string Tenant => Kind == TargetKind.Tenant ? Id : throw new CliException(ExitCodes.Usage, "ORGANIZATION_PROFILE",
+            $"This profile signs in to My Ino (organization {Id}); this command is for a firm's environment. Use a profile whose address ends in /t/<tenant>.");
+
+        public string Organization => Kind == TargetKind.Organization ? Id : throw new CliException(ExitCodes.Usage, "NOT_ORGANIZATION_PROFILE",
+            $"This profile is for the firm environment {Id}. `ino org` needs a My Ino profile: ino login --base-url https://<api>/o/<organization> --profile <name>.");
+
+        /// <summary>Tenant: …/t/&lt;tenant&gt;/manage/v1/&lt;path&gt;; organization: …/o/&lt;organization&gt;/v1/&lt;path&gt;.</summary>
+        public string ApiPath(string path) => Kind == TargetKind.Organization ? $"/o/{Id}/v1/{path}" : $"/t/{Id}/manage/v1/{path}";
+
+        public string Describe => Kind == TargetKind.Organization ? $"organization {Id} (My Ino)" : Id;
+
+        bool PrintMembers(StringBuilder b) { b.Append($"Issuer = {Issuer}, Kind = {Kind}, Id = {Id}"); return true; }
+    }
+
     public sealed record Session(string AccessToken, string RefreshToken, JsonObject Claims);
 
-    /// <summary>https://api.inoloyalty.com/t/tacme001 → issuer https://api.inoloyalty.com/oauth/, tenant tacme001.</summary>
+    /// <summary>
+    /// https://api.inoloyalty.com/t/tacme001 → issuer https://api.inoloyalty.com/oauth/, tenant tacme001.
+    /// https://api.inoloyalty.com/o/harbor-lane → the same issuer, organization harbor-lane (My Ino).
+    /// </summary>
     public static Target TargetOf(string baseUrl)
     {
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps)
             throw new CliException(ExitCodes.Usage, "BAD_BASE_URL", "Signing in needs an https profile address like https://api.inoloyalty.com/t/<tenant>.");
         var parts = u.AbsolutePath.Trim('/').Split('/');
-        if (parts.Length < 2 || parts[^2] != "t" || parts[^1].Length is < 3 or > 30)
-            throw new CliException(ExitCodes.Usage, "NO_TENANT", "The profile address has no tenant (…/t/<tenant>). Sign-in is for Ino Cloud tenants.");
-        return new Target(new Uri($"{u.Scheme}://{u.Authority}/oauth/"), parts[^1]);
+        var issuer = new Uri($"{u.Scheme}://{u.Authority}/oauth/");
+        // My Ino: exactly /o/<organization> at the root (the server's organization resource), never under another path.
+        if (parts is ["o", var slug])
+            return IsSlug(slug) ? new Target(issuer, TargetKind.Organization, slug)
+                : throw new CliException(ExitCodes.Usage, "BAD_ORGANIZATION", "The organization in …/o/<organization> is lower-case letters, digits and single dashes (at most 40).");
+        // A tenant code never has ':' (an organization's keychain binding is "o:<slug>": the two can never be equal).
+        if (parts.Length < 2 || parts[^2] != "t" || parts[^1].Length is < 3 or > 30 || parts[^1].Contains(':'))
+            throw new CliException(ExitCodes.Usage, "NO_TENANT", "The profile address has no tenant (…/t/<tenant>) or organization (…/o/<organization>). Sign-in is for Ino Cloud.");
+        return new Target(issuer, parts[^1]);
     }
+
+    static bool IsSlug(string s) => s.Length is >= 1 and <= 40 && System.Text.RegularExpressions.Regex.IsMatch(s, "^[a-z0-9]+(-[a-z0-9]+)*$");
 
     static string Key(string profile) => "login:" + profile;
     static string B64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -46,14 +84,14 @@ public static class InoLogin
         var authorize = new Uri(target.Issuer, "authorize?" + string.Join("&", new Dictionary<string, string>
         {
             ["client_id"] = ClientId, ["response_type"] = "code", ["redirect_uri"] = redirect, ["scope"] = scopes, ["state"] = state,
-            ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["ino_tenant"] = target.Tenant,
+            ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", [target.IsOrganization ? "ino_org" : "ino_tenant"] = target.Id,
         }.Select(p => $"{p.Key}={Uri.EscapeDataString(p.Value)}")));
 
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
         var waiting = listener.GetContextAsync();
-        ctx.Err.WriteLine($"Opening your browser to sign in to {target.Tenant}. If it does not open, visit:\n{authorize.AbsoluteUri}");
+        ctx.Err.WriteLine($"Opening your browser to sign in to {target.Describe}. If it does not open, visit:\n{authorize.AbsoluteUri}");
         await (ctx.OpenBrowser ?? OpenSystemBrowser)(authorize);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -106,10 +144,11 @@ public static class InoLogin
     }
 
     /// <summary>
-    /// What a stored refresh token is for (B2): issuer and tenant. A token is only ever sent to the address it was issued by; a profile whose
-    /// address changed (or a token saved before this binding) needs `ino login` again.
+    /// What a stored refresh token is for (B2): issuer and tenant, or issuer and "o:&lt;organization&gt;" (K2.1b2; a tenant code never starts with
+    /// "o:", so the two never match). A token is only ever sent to the address it was issued by; a profile whose address changed (or a token
+    /// saved before this binding) needs `ino login` again.
     /// </summary>
-    static string Binding(Target t) => $"ino-auth|{t.Issuer.AbsoluteUri.ToLowerInvariant()}|{t.Tenant}";
+    static string Binding(Target t) => $"ino-auth|{t.Issuer.AbsoluteUri.ToLowerInvariant()}|{(t.IsOrganization ? "o:" : "")}{t.Id}";
 
     static Credentials? Saved(ISecretStore store, string profile, Target target)
     {
@@ -179,7 +218,8 @@ public static class InoLogin
         {
             if (all) throw new CliException(ExitCodes.Network, "OFFLINE", "Ino did not answer, so your sessions could not be ended. Nothing was removed; try again.");
             store.Delete(Key(profile));
-            return new LogoutResult(true, null, "Ino was not reachable: removed here; the session ends when unused for 14 days.");
+            return new LogoutResult(true, null, target.IsOrganization ? "Ino was not reachable: removed here; the My Ino sign-in ends within 8 hours."
+                : "Ino was not reachable: removed here; the session ends when unused for 14 days.");
         }
         int? ended = null;
         try
@@ -213,23 +253,59 @@ public static class InoLogin
     /// <summary>P0c.3: a Management API call as the signed-in person (refreshes the sign-in first). Returns the "data" member.</summary>
     public static async Task<JsonNode?> ManageAsync(CliContext ctx, string profile, Target target, HttpMethod method, string path, JsonNode? body, string? idempotencyKey, CancellationToken ct)
     {
+        _ = target.Tenant;   // a firm's Management API: never with a My Ino profile
         var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+        ConfirmLive(ctx, s, target, method, path);
         return await ManageAsync(ctx, target, s.AccessToken, method, path, ct, body, idempotencyKey);
+    }
+
+    /// <summary>
+    /// A command that changes a live firm: the person types the firm's code once per command (or gives it with --live-firm). Reads, previews and
+    /// checks change nothing and are not asked about. The engine checks the live scope and the roles itself; this is against writing to the wrong firm.
+    /// </summary>
+    static void ConfirmLive(CliContext ctx, Session s, Target target, HttpMethod method, string path)
+    {
+        var (claim, bare) = (Text(s.Claims, "ino_env"), path.Split('?')[0]);
+        if (method == HttpMethod.Get || claim == "test" || bare.EndsWith("/preview", StringComparison.Ordinal) || bare == "connector-packages/check") return;
+        var firm = target.Tenant;
+        if (ctx.LiveFirm is null && ctx.InputIsTerminal)
+        {
+            ctx.Err.Write($"This changes the LIVE firm {firm}. Type its code to continue: ");
+            ctx.LiveFirm = (ctx.In.ReadLine() ?? "").Trim();
+        }
+        if (ctx.LiveFirm is null) throw new CliException(ExitCodes.Usage, "LIVE_FIRM", $"This changes the LIVE firm {firm}. Nothing was changed.", $"If that is what you want, run it again with --live-firm {firm}.");
+        if (!string.Equals(ctx.LiveFirm, firm, StringComparison.Ordinal)) throw new CliException(ExitCodes.Usage, "LIVE_FIRM", $"This changes the LIVE firm {firm}, and the code given is not its code. Nothing was changed.");
     }
 
     /// <summary>A Management API POST whose body is a file sent as is (a connector definition: the engine stores and hashes exactly these bytes).</summary>
     public static async Task<JsonNode?> ManageRawAsync(CliContext ctx, string profile, Target target, string path, byte[] raw, CancellationToken ct)
     {
+        _ = target.Tenant;
         var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+        ConfirmLive(ctx, s, target, HttpMethod.Post, path);
         return await ManageAsync(ctx, target, s.AccessToken, HttpMethod.Post, path, ct, raw: raw);
     }
 
-    /// <summary>A Management API call (…/t/&lt;tenant&gt;/manage/v1/&lt;path&gt;) with the person's access token; returns the "data" member.</summary>
+    /// <summary>
+    /// Ino Console K2.1b2: a My Ino call (…/o/&lt;organization&gt;/v1/&lt;path&gt;) as the signed-in Organization Admin (refreshes the sign-in first).
+    /// My Ino answers with the object itself (no "data" member).
+    /// </summary>
+    public static async Task<JsonNode?> OrganizationAsync(CliContext ctx, string profile, Target target, HttpMethod method, string path, JsonNode? body, CancellationToken ct)
+    {
+        _ = target.Organization;
+        var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+        return await ManageAsync(ctx, target, s.AccessToken, method, path, ct, body);
+    }
+
+    /// <summary>
+    /// A Management API call (…/t/&lt;tenant&gt;/manage/v1/&lt;path&gt;) with the person's access token; returns the "data" member. For a My Ino
+    /// profile, the same call to …/o/&lt;organization&gt;/v1/&lt;path&gt;, which returns the whole answer (sessions, logout).
+    /// </summary>
     static async Task<JsonNode?> ManageAsync(CliContext ctx, Target target, string accessToken, HttpMethod method, string path, CancellationToken ct,
         JsonNode? body = null, string? idempotencyKey = null, byte[]? raw = null)
     {
         using var http = Http(ctx);
-        using var req = new HttpRequestMessage(method, new Uri(target.Issuer, $"/t/{target.Tenant}/manage/v1/{path}"));
+        using var req = new HttpRequestMessage(method, new Uri(target.Issuer, target.ApiPath(path)));
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
         if (idempotencyKey is not null) req.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
         if (body is not null) req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -239,23 +315,28 @@ public static class InoLogin
         JsonNode? json = null;
         try { json = JsonNode.Parse(text); } catch (JsonException) { }
         // The engine's own 404 (e.g. "local_pos 1.2.0 is not saved") is shown as is; a bare 404 means the route is missing.
-        if (res.StatusCode == HttpStatusCode.NotFound && json?["error_description"]?.GetValue<string>() is { } notFound)
-            throw new CliException(ExitCodes.NotFound, json["error"]?.GetValue<string>()?.ToUpperInvariant() ?? "NOT_FOUND", notFound);
+        // My Ino explains refusals in "message" (the Management API in "error_description").
+        var explained = Text(json, "error_description") ?? Text(json, "message");
+        if (res.StatusCode == HttpStatusCode.NotFound && explained is { } notFound)
+            throw new CliException(ExitCodes.NotFound, Text(json, "error")?.ToUpperInvariant() ?? "NOT_FOUND", notFound);
         if (res.StatusCode == HttpStatusCode.NotFound)
-            throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", path.StartsWith("sessions", StringComparison.Ordinal)
+            throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", target.IsOrganization ? "My Ino does not have this (the organization address is wrong, or the engine is older)."
+                : path.StartsWith("sessions", StringComparison.Ordinal)
                 ? "Sessions are not available for this tenant (Ino Auth is off, or the engine is older)."
                 : "This command is not available for this tenant (Ino Auth is off, or the engine is older).");
         if (!res.IsSuccessStatusCode)
         {
             var status = (int)res.StatusCode;
-            var message = json?["error_description"]?.GetValue<string>() ?? $"Ino refused the request ({status}).";
-            var code = json?["error"]?.GetValue<string>()?.ToUpperInvariant();
+            var message = explained ?? $"Ino refused the request ({status}).";
+            var code = Text(json, "error")?.ToUpperInvariant();
             throw status is 401 or 403
                 ? new CliException(ExitCodes.Auth, code ?? "MANAGE_REFUSED", message)     // IL3b-3 Gate T m7: insufficient_scope etc. reach --json
                 : new CliException(status >= 500 ? ExitCodes.Network : ExitCodes.FromStatus(status), code ?? (status >= 500 ? "UNAVAILABLE" : "REFUSED"), message);
         }
-        return json?["data"];
+        return target.IsOrganization ? json : json?["data"];
     }
+
+    static string? Text(JsonNode? json, string name) => json is JsonObject o && o[name] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
 
     static async Task<Session> TokenAsync(CliContext ctx, Target target, Dictionary<string, string> form, CancellationToken ct)
     {
@@ -329,7 +410,7 @@ public static class InoLogin
                     JsonNode? parsed = null;
                     try { parsed = JsonNode.Parse(text); } catch (JsonException) { }
                     answer = parsed is JsonObject o && o["jsonrpc"] is not null ? o.ToJsonString()
-                        : Error(id, res.StatusCode == HttpStatusCode.NotFound ? "The remote MCP is not open for this tenant (it is off on live tenants unless your firm turns it on)."
+                        : Error(id, res.StatusCode == HttpStatusCode.NotFound ? "The remote MCP is not open for this tenant (your firm switched it off, or its engine is an older version)."
                             : (parsed as JsonObject)?["error_description"] is JsonValue d && d.TryGetValue<string>(out var desc) ? desc : $"Ino answered {(int)res.StatusCode}.");
                 }
             }

@@ -66,9 +66,18 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
     static string ListenKey(string profile) => $"listen:{profile}";
     static string LoginKey(string profile) => $"login:{profile}";
 
+    static bool IsMyIno(string? baseUrl)
+    {
+        try { return baseUrl is not null && InoLogin.TargetOf(baseUrl).Kind == InoLogin.TargetKind.Organization; }
+        catch (CliException) { return false; }
+    }
+
     /// <summary>Stops channel commands on a login-only profile before any request (it has no key to sign with).</summary>
     static void RequireChannel(string name, Profile p)
     {
+        if (p.SignInOnly && IsMyIno(p.BaseUrl)) throw new CliException(ExitCodes.Usage, "LOGIN_ONLY_PROFILE",
+            $"Profile {name} signs in to My Ino (an organization): it works with `ino org …`, `ino sessions` and `ino logout`. To work with an " +
+            "environment's data, give yourself a role there (`ino org role grant <environment> me <role>`) and sign in to it: `ino login --base-url https://<api>/t/<environment>`.");
         if (p.SignInOnly) throw new CliException(ExitCodes.Usage, "LOGIN_ONLY_PROFILE",
             $"Profile {name} is for signing in only (no channel key): it works with `ino login`, `ino channels`, `ino keys` and `ino sessions`. " +
             "For channel commands make a channel profile: `ino keys create --channel <code> --name \"…\" --save-profile <name>` (test tenants) or `ino profile add`.");
@@ -120,13 +129,13 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
         }
     }
 
-    /// <summary>Same Ino Cloud issuer and tenant (host case and a trailing slash do not matter).</summary>
+    /// <summary>Same Ino Cloud issuer and tenant, or the same organization (host case and a trailing slash do not matter).</summary>
     static bool SameAddress(string a, string b)
     {
         try
         {
             var x = InoLogin.TargetOf(a); var y = InoLogin.TargetOf(b);
-            return x.Issuer == y.Issuer && x.Tenant == y.Tenant;
+            return x.Issuer == y.Issuer && x.Kind == y.Kind && x.Id == y.Id;
         }
         catch (CliException) { return string.Equals(a.TrimEnd('/'), b.TrimEnd('/'), StringComparison.Ordinal); }
     }
@@ -146,7 +155,7 @@ public sealed class ProfileStore(ISecretStore secrets, string? configPath = null
     /// <summary>https://host/t/&lt;tenant&gt; with no user info, query or fragment; anything else is refused.</summary>
     public static string LoginAddress(string baseUrl)
     {
-        InoLogin.TargetOf(baseUrl);   // https and the …/t/<tenant> path
+        InoLogin.TargetOf(baseUrl);   // https and the …/t/<tenant> (or My Ino …/o/<organization>) path
         var u = new Uri(baseUrl);
         if (u.UserInfo.Length > 0 || u.Query.Length > 0 || u.Fragment.Length > 0)
             throw new CliException(ExitCodes.Usage, "BAD_BASE_URL", "Give only the address, like https://api.inoloyalty.com/t/<tenant>.");

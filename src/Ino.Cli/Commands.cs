@@ -22,10 +22,13 @@ public static class Commands
         var root = new RootCommand($"ino {Version}: the Ino Loyalty command line. Docs: `ino docs search <words>`.");
         root.Options.Add(json);
         root.Options.Add(profile);
+        var liveFirm = new Option<string?>("--live-firm") { Description = "The live firm's code: confirms a change on a live environment without being asked", Recursive = true };
+        root.Options.Add(liveFirm);
 
         int exit = ExitCodes.Ok;
         void Bind(Command cmd, Func<ParseResult, Task> action) => cmd.SetAction(async (pr, token) =>
         {
+            ctx.LiveFirm = pr.GetValue(liveFirm)?.Trim();
             try { await action(pr); }
             catch (CliException e) { exit = e.ExitCode; WriteError(ctx, pr.GetValue(json), e.Code, e.Message, e.Hint); }
             catch (OperationCanceledException) { exit = ExitCodes.Network; WriteError(ctx, pr.GetValue(json), "CANCELLED", "Cancelled."); }
@@ -138,7 +141,7 @@ public static class Commands
         var allowUnknown = new Option<bool>("--allow-unknown") { Description = "Send an operation this CLI version does not know (treated as a write)" };
         var call = new Command("call", "Call one operation (signed with signature v2). The body's field names follow your channel's mapping.\n"
             + "Exit code: 0 success, 1 other error (400 PARAMETER_ERROR, 5xx), 2 usage, 3 key or permission (401/403), 4 not found (404), "
-            + "5 conflict (409, a repeated requestId), 6 rate limit (429), 7 network or timeout") { callArg, data, yes, live, allowUnknown };
+            + "5 conflict (409, a write that clashes with an earlier one, such as the same order number committed twice), 6 rate limit (429), 7 network or timeout") { callArg, data, yes, live, allowUnknown };
         Bind(call, async pr =>
         {
             var op = pr.GetValue(callArg)!;
@@ -590,8 +593,8 @@ public static class Commands
                 : string.Join("\n", rows.Select(c => $"{c["health"],-9} {c["name"],-24} v{c["version"]}  last seen {c["lastSeen"]}  requests {c["requests24h"]}  errors {c["errors24h"]}  queue {c["queueDepth"]}"
                     + (c["detail"] is { } d ? $"\n          {d}" : ""))));
         });
-        // Ino Hub H1b.2 (docs/INO_HUB.md §19-§22): your own connector definitions (local_*), saved to a test tenant through the Management API.
-        var package = new Command("package", "Your own connector definitions (runs in Ino): save, list, delete, preview, install (test tenants)");
+        // Ino Hub H1b.2 (docs/INO_HUB.md §19-§22): your own connector definitions (local_*), saved through the Management API.
+        var package = new Command("package", "Your own connector definitions (runs in Ino): save, list, delete, preview, install");
         var pFile = new Argument<string>("file") { Description = "connector.json (its id starts with local_)" };
         var packageSave = new Command("save", "Save a version of your own connector definition (the same version with other content is refused: raise the version)") { pFile };
         Bind(packageSave, async pr =>
@@ -730,7 +733,7 @@ public static class Commands
             Write(ctx, pr.GetValue(json), data ?? new JsonObject(), AccessText(data) + $"\nInstall it with `ino connector package install {pr.GetValue(piId)} {pr.GetValue(piVersion)} … --yes`.");
         });
         var piYes = new Option<bool>("--yes", "-y") { Description = "Install after showing what it touches (without it, only the summary is shown)" };
-        var packageInstall = new Command("install", "Install a saved version of your own connector on this test tenant (shows what it touches; --yes installs)")
+        var packageInstall = new Command("install", "Install a saved version of your own connector in this environment (shows what it touches; --yes installs)")
             { piId, piVersion, piSet, piCredential, piName, piYes };
         Bind(packageInstall, async pr =>
         {
@@ -792,30 +795,37 @@ public static class Commands
         root.Subcommands.Add(connector);
 
         // ---------------------------------------------------------------- login (MCP/CLI P0c.1c: Ino Auth, a person instead of a channel key)
-        JsonObject Who(InoLogin.Target target, InoLogin.Session s) => new()
+        JsonObject Who(InoLogin.Target target, InoLogin.Session s) => target.IsOrganization ? new()
+        {
+            // K2.1b2: a My Ino sign-in names the organization, never a tenant.
+            ["organization"] = s.Claims["ino_org"]?.DeepClone() ?? target.Id,
+            ["name"] = s.Claims["name"]?.DeepClone(), ["objectId"] = s.Claims["oid"]?.DeepClone(), ["scopes"] = s.Claims["scope"]?.DeepClone(),
+            ["expires"] = s.Claims["exp"] is { } oexp ? DateTimeOffset.FromUnixTimeSeconds(oexp.GetValue<long>()).ToString("u") : null,
+        } : new()
         {
             ["tenant"] = s.Claims["ino_tenant"]?.DeepClone() ?? target.Tenant, ["environment"] = s.Claims["ino_env"]?.DeepClone(),
             ["name"] = s.Claims["name"]?.DeepClone(), ["objectId"] = s.Claims["oid"]?.DeepClone(), ["scopes"] = s.Claims["scope"]?.DeepClone(),
             ["expires"] = s.Claims["exp"] is { } exp ? DateTimeOffset.FromUnixTimeSeconds(exp.GetValue<long>()).ToString("u") : null,
         };
-        string Human(JsonObject w) => $"{w["name"]} · tenant {w["tenant"]} ({w["environment"]}) · scopes: {w["scopes"]}";
-        var loginScopes = new Option<string>("--scopes") { Description = "Scopes to ask for (space separated)", DefaultValueFactory = _ => InoLogin.DefaultScopes };
-        var loginBase = new Option<string?>("--base-url") { Description = "Ino Cloud address, e.g. https://api.inoloyalty.com/t/<tenant>: makes a sign-in-only profile (no channel key) named after the tenant or --profile" };
-        var login = new Command("login", "Sign in as yourself (Microsoft account of the tenant) for the profile's tenant; the refresh token stays in the keychain") { loginScopes, loginBase };
+        string Human(JsonObject w) => w["organization"] is { } o ? $"{w["name"]} · organization {o} (My Ino) · scopes: {w["scopes"]}"
+            : $"{w["name"]} · tenant {w["tenant"]} ({w["environment"]}) · scopes: {w["scopes"]}";
+        var loginScopes = new Option<string?>("--scopes") { Description = $"Scopes to ask for (space separated). Default: \"{InoLogin.DefaultScopes}\"; for My Ino (…/o/<organization>) \"{InoLogin.OrganizationScopes}\"" };
+        var loginBase = new Option<string?>("--base-url") { Description = "Ino Cloud address: https://api.inoloyalty.com/t/<tenant> for a firm, https://api.inoloyalty.com/o/<organization> for My Ino. Makes a sign-in-only profile (no channel key) named after the tenant or organization, or --profile" };
+        var login = new Command("login", "Sign in as yourself (Microsoft account of the tenant or organization) for the profile's address; the refresh token stays in the keychain") { loginScopes, loginBase };
         Bind(login, async pr =>
         {
             var address = pr.GetValue(loginBase);
             // Only the flags name a new profile: INO_PROFILE and a repository's .ino/config.json never choose or create one here (M3).
-            var name = address is not null ? pr.GetValue(profile) ?? InoLogin.TargetOf(address).Tenant : ctx.Profiles.ResolveForLogin(pr.GetValue(profile)).Name;
+            var name = address is not null ? pr.GetValue(profile) ?? InoLogin.TargetOf(address).Id : ctx.Profiles.ResolveForLogin(pr.GetValue(profile)).Name;
             if (address is not null)
                 try { address = ctx.Profiles.CheckLoginAddress(name, address); }
                 catch (CliException e) when (e.Code == "BAD_PROFILE_NAME" && pr.GetValue(profile) is null)
                 {
-                    throw new CliException(ExitCodes.Usage, "BAD_PROFILE_NAME", $"The tenant code {name} cannot be a profile name; pass --profile <name> (letters, digits, - and _).");
+                    throw new CliException(ExitCodes.Usage, "BAD_PROFILE_NAME", $"{name} cannot be a profile name; pass --profile <name> (letters, digits, - and _).");
                 }
             var target = InoLogin.TargetOf(address ?? ctx.Profiles.ResolveForLogin(name).Profile.BaseUrl);
             ctx.Profiles.ProbeLoginStore(name);
-            var s = await InoLogin.LoginAsync(ctx, target, pr.GetValue(loginScopes)!, ct);
+            var s = await InoLogin.LoginAsync(ctx, target, pr.GetValue(loginScopes) ?? (target.IsOrganization ? InoLogin.OrganizationScopes : InoLogin.DefaultScopes), ct);
             var created = false;
             try
             {
@@ -841,7 +851,7 @@ public static class Commands
         });
         login.Subcommands.Add(loginStatus);
         root.Subcommands.Add(login);
-        var logoutAll = new Option<bool>("--all") { Description = "End every session you have in this tenant (other machines and AI agents too)" };
+        var logoutAll = new Option<bool>("--all") { Description = "End every session you have in this tenant or organization (other machines and AI agents too)" };
         var logout = new Command("logout", "End your sign-in for this profile (ended at Ino, removed from the keychain)") { logoutAll };
         Bind(logout, async pr =>
         {
@@ -849,7 +859,7 @@ public static class Commands
             var all = pr.GetValue(logoutAll);
             var r = await InoLogin.LogoutAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), all, ct);
             var text = !r.WasSignedIn ? "Not signed in for this profile."
-                : all ? $"Signed out. {r.Ended ?? 0} session(s) of yours in this tenant ended; access stops within a minute."
+                : all ? $"Signed out. {r.Ended ?? 0} session(s) of yours in this {(InoLogin.TargetOf(prof.BaseUrl).IsOrganization ? "organization ended; access stops at once" : "tenant ended; access stops within a minute")}."
                 : r.Note is { } note ? "Signed out here. " + note : "Signed out.";
             Write(ctx, pr.GetValue(json), new JsonObject { ["signedOut"] = r.WasSignedIn, ["ended"] = r.Ended, ["note"] = r.Note }, text);
         });
@@ -866,6 +876,166 @@ public static class Commands
                 list.Count == 0 ? "No open sessions." : string.Join("\n", lines) + "\n(* this profile)");
         });
         root.Subcommands.Add(sessions);
+
+        // ---------------------------------------------------------------- org (Ino Console K2.1b2: My Ino as an Organization Admin; no loyalty data here. K2.1b3: roles for yourself, notices)
+        var org = new Command("org", "My Ino: your organization's environments, people, roles and Organization Admins (needs `ino login --base-url https://<api>/o/<organization>`)");
+        async Task<JsonNode?> Org(ParseResult pr, HttpMethod method, string path, JsonNode? body = null)
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            return await InoLogin.OrganizationAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), method, path, body, ct);
+        }
+        static Guid IdArg(string? value, string what) => Guid.TryParse(value, out var g) && g != Guid.Empty ? g
+            : throw new CliException(ExitCodes.Usage, "BAD_ID", $"{what} is an id like 3f2c1b9e-4d5a-4e6f-8a7b-9c0d1e2f3a4b.");
+        static string EnvArg(string? value) => value is { Length: 8 } v && v[0] == 't' && v.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9') ? v
+            : throw new CliException(ExitCodes.Usage, "BAD_ENVIRONMENT", "The environment is its code, like t7k2m9x4 (`ino org envs` lists them).");
+        static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : n?.ToJsonString() ?? "";
+        static string Roles(JsonNode? n) => n is JsonArray a && a.Count > 0 ? string.Join(", ", a.Select(Str)) : "no roles";
+
+        var orgMe = new Command("me", "Your organization and your role in My Ino");
+        Bind(orgMe, async pr =>
+        {
+            var d = await Org(pr, HttpMethod.Get, "me") ?? new JsonObject();
+            // K2.1b3: how many notices are new; a failure here never hides who you are.
+            long? fresh = null;
+            try { fresh = (await Org(pr, HttpMethod.Get, "notices?days=1"))?["newCount"]?.GetValue<long>(); } catch (CliException) { }
+            var shown = d.DeepClone();
+            if (fresh is { } f) shown["newNotices"] = f;
+            Write(ctx, pr.GetValue(json), shown,
+                $"{Str(d["you"]?["name"])} ({Str(d["you"]?["objectId"])}) · {Str(d["organization"]?["name"])} [{Str(d["organization"]?["slug"])}] · {Roles(d["roles"])}"
+                + (fresh is > 0 ? $"\n{fresh} new notice(s): ino org notices" : ""));
+        });
+
+        var orgEnvs = new Command("envs", "Your organization's environments (manageable: active, on Ino storage)");
+        Bind(orgEnvs, async pr =>
+        {
+            var rows = await Org(pr, HttpMethod.Get, "environments") as JsonArray ?? [];
+            Write(ctx, pr.GetValue(json), new JsonObject { ["environments"] = rows.DeepClone() }, rows.Count == 0 ? "No environments yet. Tryino attaches them." : string.Join("\n", rows.Select(e =>
+                $"{Str(e?["code"])}  {Str(e?["environment"]),-4}  {Str(e?["status"]),-9} {(e?["manageable"]?.GetValue<bool>() == true ? "manageable" : "not manageable")}  {Str(e?["name"])}")));
+        });
+
+        var envArg = new Argument<string>("environment") { Description = "Environment code (ino org envs)" };
+        var people = new Command("people", "People of an environment and their roles") { envArg };
+        Bind(people, async pr =>
+        {
+            var code = EnvArg(pr.GetValue(envArg));
+            var rows = await Org(pr, HttpMethod.Get, $"environments/{code}/people") as JsonArray ?? [];
+            Write(ctx, pr.GetValue(json), new JsonObject { ["people"] = rows.DeepClone() }, rows.Count == 0 ? "Nobody yet. Add someone: ino org people add <environment> --object-id <id>." : string.Join("\n", rows.Select(p =>
+                $"{Str(p?["id"])}  {(p?["active"]?.GetValue<bool>() == true ? "active  " : "disabled")}  {Str(p?["displayName"] ?? p?["username"] ?? p?["objectId"]),-28} {Roles(p?["roles"])}")));
+        });
+        var addEnv = new Argument<string>("environment") { Description = "Environment code" };
+        var addOid = new Option<string>("--object-id") { Description = "The person's Entra object id (Microsoft Entra admin center → Users → the person → Object ID)", Required = true };
+        var addName = new Option<string?>("--name") { Description = "Display name shown in Ino (optional)" };
+        var peopleAdd = new Command("add", "Add a person of your organization's directory to an environment (no roles yet)") { addEnv, addOid, addName };
+        Bind(peopleAdd, async pr =>
+        {
+            var code = EnvArg(pr.GetValue(addEnv));
+            var d = await Org(pr, HttpMethod.Post, $"environments/{code}/people", new JsonObject { ["objectId"] = IdArg(pr.GetValue(addOid), "--object-id").ToString(), ["displayName"] = pr.GetValue(addName) });
+            Write(ctx, pr.GetValue(json), d?.DeepClone() ?? new JsonObject(), $"Added to {code}: person {Str(d?["personId"])}. Give a role: ino org role grant {code} {Str(d?["personId"])} <role>.");
+        });
+        people.Subcommands.Add(peopleAdd);
+        foreach (var (verb, active) in new[] { ("enable", true), ("disable", false) })
+        {
+            var e = new Argument<string>("environment") { Description = "Environment code" };
+            var pid = new Argument<string>("person") { Description = "Person id (ino org people <environment>)" };
+            var cmd = new Command(verb, active ? "Let a person sign in to the environment again" : "Stop a person from signing in to the environment (their roles stay)") { e, pid };
+            Bind(cmd, async pr =>
+            {
+                var code = EnvArg(pr.GetValue(e));
+                var d = await Org(pr, HttpMethod.Put, $"environments/{code}/people/{IdArg(pr.GetValue(pid), "The person")}/status", new JsonObject { ["active"] = active });
+                Write(ctx, pr.GetValue(json), d?.DeepClone() ?? new JsonObject(), d?["changed"]?.GetValue<bool>() == true ? $"{(active ? "Enabled" : "Disabled")}." : "No change.");
+            });
+            people.Subcommands.Add(cmd);
+        }
+
+        var role = new Command("role", "Grant or take away a role in an environment (ProgramAdmin, TierManager, …)");
+        foreach (var (verb, grant) in new[] { ("grant", true), ("revoke", false) })
+        {
+            var e = new Argument<string>("environment") { Description = "Environment code" };
+            var pid = new Argument<string>("person") { Description = "Person id (ino org people <environment>), or me for yourself" };
+            var r = new Argument<string>("role") { Description = "Role name, e.g. ProgramAdmin" };
+            var cmd = new Command(verb, grant ? "Grant a role (me: to yourself; your other Organization Admins see it)" : "Take a role away (me: from yourself)") { e, pid, r };
+            Bind(cmd, async pr =>
+            {
+                var code = EnvArg(pr.GetValue(e));
+                var roleName = pr.GetValue(r)!;
+                if (roleName.Length is 0 or > 64 || !roleName.All(char.IsAsciiLetterOrDigit))
+                    throw new CliException(ExitCodes.Usage, "BAD_ROLE", "A role is one word, like ProgramAdmin.");
+                // K2.1b3: `me` is checked before the id (person ids are GUIDs, so the two never collide).
+                var who = string.Equals(pr.GetValue(pid), "me", StringComparison.OrdinalIgnoreCase) ? "me" : $"people/{IdArg(pr.GetValue(pid), "The person")}";
+                var d = await Org(pr, grant ? HttpMethod.Put : HttpMethod.Delete, $"environments/{code}/{who}/roles/{roleName}");
+                Write(ctx, pr.GetValue(json), d?.DeepClone() ?? new JsonObject(), d?["changed"]?.GetValue<bool>() == true ? (grant ? $"Granted {roleName}." : $"Took {roleName} away.") : "No change.");
+            });
+            role.Subcommands.Add(cmd);
+        }
+
+        var chEnv = new Argument<string>("environment") { Description = "Environment code" };
+        var chTake = new Option<int?>("--take") { Description = "How many, newest first (1-500, default 100)" };
+        var changes = new Command("changes", "Who changed whom in an environment's directory, newest first") { chEnv, chTake };
+        Bind(changes, async pr =>
+        {
+            var code = EnvArg(pr.GetValue(chEnv));
+            var take = Math.Clamp(pr.GetValue(chTake) ?? 100, 1, 500);
+            var rows = await Org(pr, HttpMethod.Get, $"environments/{code}/changes?take={take}") as JsonArray ?? [];
+            Write(ctx, pr.GetValue(json), new JsonObject { ["changes"] = rows.DeepClone() }, rows.Count == 0 ? "No changes yet." : string.Join("\n", rows.Select(c =>
+                $"{Str(c?["at"])}  {Str(c?["actor"]),-46} {Str(c?["action"]),-16} person {Str(c?["personId"])} {Str(c?["role"])}".TrimEnd())));
+        });
+
+        var admins = new Command("admins", "Your organization's Organization Admins (nobody enables or disables themselves)");
+        Bind(admins, async pr =>
+        {
+            var rows = await Org(pr, HttpMethod.Get, "admins") as JsonArray ?? [];
+            Write(ctx, pr.GetValue(json), new JsonObject { ["admins"] = rows.DeepClone() }, string.Join("\n", rows.Select(a =>
+                $"{Str(a?["objectId"])}  {(a?["active"]?.GetValue<bool>() == true ? "active  " : "disabled")}  {Str(a?["displayName"])}{(a?["you"]?.GetValue<bool>() == true ? "  (you)" : "")}")));
+        });
+        var adminOid = new Option<string>("--object-id") { Description = "The person's Entra object id in your organization's directory", Required = true };
+        var adminName = new Option<string?>("--name") { Description = "Display name (optional)" };
+        var adminsAdd = new Command("add", "Make another person of your directory an Organization Admin") { adminOid, adminName };
+        Bind(adminsAdd, async pr =>
+        {
+            var d = await Org(pr, HttpMethod.Post, "admins", new JsonObject { ["objectId"] = IdArg(pr.GetValue(adminOid), "--object-id").ToString(), ["displayName"] = pr.GetValue(adminName) });
+            Write(ctx, pr.GetValue(json), d?.DeepClone() ?? new JsonObject(), d?["changed"]?.GetValue<bool>() == true ? "Added as Organization Admin." : "Already an active Organization Admin.");
+        });
+        admins.Subcommands.Add(adminsAdd);
+        foreach (var (verb, active) in new[] { ("enable", true), ("disable", false) })
+        {
+            var oid = new Argument<string>("object-id") { Description = "The admin's Entra object id (ino org admins)" };
+            var cmd = new Command(verb, active ? "Make a disabled Organization Admin active again" : "Disable another Organization Admin (their My Ino sign-ins end at once)") { oid };
+            Bind(cmd, async pr =>
+            {
+                var d = await Org(pr, HttpMethod.Put, $"admins/{IdArg(pr.GetValue(oid), "The object id")}/status", new JsonObject { ["active"] = active });
+                Write(ctx, pr.GetValue(json), d?.DeepClone() ?? new JsonObject(), d?["changed"]?.GetValue<bool>() == true ? $"{(active ? "Enabled" : "Disabled")}." : "No change.");
+            });
+            admins.Subcommands.Add(cmd);
+        }
+
+        var nDays = new Option<int?>("--days") { Description = "How far back to list (1-365, default 30); new ones are counted whatever their age" };
+        var nSeen = new Option<bool>("--seen") { Description = "Mark everything listed as seen" };
+        var notices = new Command("notices", "Roles Organization Admins gave themselves, and every ProgramAdmin or sensitive-role change they made") { nDays, nSeen };
+        Bind(notices, async pr =>
+        {
+            var days = Math.Clamp(pr.GetValue(nDays) ?? 30, 1, 365);
+            var d = await Org(pr, HttpMethod.Get, $"notices?days={days}") ?? new JsonObject();
+            var rows = d["notices"] as JsonArray ?? [];
+            var text = rows.Count == 0 ? $"No notices in the last {days} days." : string.Join("\n", rows.Select(n =>
+            {
+                // Names are shown with their object id (a name alone can be copied) and without control characters.
+                var actor = Safe(n?["actor"]?["name"]) is { Length: > 0 } an ? $"{an} ({Str(n?["actor"]?["objectId"])})" : Str(n?["actor"]?["objectId"]);
+                var target = n?["self"]?.GetValue<bool>() == true ? "themselves" : Safe(n?["person"]?["name"]) is { Length: > 0 } pn ? pn : Str(n?["person"]?["objectId"]);
+                var what = Str(n?["action"]) switch { "role.grant" => $"gave {target} {Str(n?["role"])}", "role.revoke" => $"took {Str(n?["role"])} from {target}", "person.add" => $"added {target}", var a => $"{a} {target}" };
+                return $"{(n?["new"]?.GetValue<bool>() == true ? "NEW " : "    ")}{Str(n?["at"])}  {Str(n?["environment"])}  {actor} {what}";
+            }));
+            if (d["unavailable"] is JsonArray { Count: > 0 } u) text += $"\nNot reachable now: {string.Join(", ", u.Select(Str))}.";
+            if (pr.GetValue(nSeen) && d["cursor"] is JsonObject cursor && cursor.Count > 0)
+            {
+                await Org(pr, HttpMethod.Post, "notices/seen", new JsonObject { ["cursor"] = cursor.DeepClone() });
+                text += "\nMarked as seen.";
+            }
+            else if (d["newCount"]?.GetValue<long>() is > 0 and var c) text += $"\n{c} new. Mark them seen: ino org notices --seen";
+            Write(ctx, pr.GetValue(json), d.DeepClone(), text);
+        });
+
+        foreach (var c in new[] { orgMe, orgEnvs, people, role, changes, admins, notices }) org.Subcommands.Add(c);
+        root.Subcommands.Add(org);
 
         // ---------------------------------------------------------------- channels / keys (MCP/CLI P0c.3: Management API as the signed-in person)
         var channelsCmd = new Command("channels", "Channels of this tenant (as you see them in Power Apps → Developers); needs `ino login`");
@@ -1066,7 +1236,7 @@ public static class Commands
                 ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no setup.");
             var isLive = target["environment"]?.ToString() == "live";
             if (isLive && !promote)
-                throw new CliException(ExitCodes.Usage, "LIVE_FIRM", "`ino apply` changes test firms only. For a live firm use `ino promote <folder> --to <live profile>`.");
+                throw new CliException(ExitCodes.Usage, "LIVE_FIRM", "`ino apply` is for test firms. For a live firm use `ino promote <folder> --to <live profile>`.");
             if (!isLive && promote)
                 throw new CliException(ExitCodes.Usage, "NOT_LIVE", "`ino promote` writes a live firm; this profile is a test firm. Use `ino apply`.");
             if (target["applicable"] is null) throw new CliException(ExitCodes.Usage, "ENGINE_TOO_OLD", "The engine of this firm is too old for `ino apply`.");
@@ -1162,9 +1332,19 @@ public static class Commands
             };
             // P1.4b-2: what the tier steps do to members, from the engine's own evaluation (nothing is written). Asked before the question.
             JsonObject? impact = null;
+            // K2.1c1: a firm on Ino storage takes channels and webhooks now; its program and tier changes are noted once and skipped.
+            var inoLater = false;
+            bool InoLater(CliException e)
+            {
+                if (e.Code != "NOT_ON_INO_STORAGE_YET") return false;
+                if (!inoLater) notes.Add("Not applied: " + e.Message);
+                inoLater = true;
+                return true;
+            }
             if (tierOps.Count > 0 && target["applicableSteps"] is not null)
             {
-                impact = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply/preview", TierBody(), null, ct) as JsonObject;
+                try { impact = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply/preview", TierBody(), null, ct) as JsonObject; }
+                catch (CliException e) when (InoLater(e)) { impact = null; }
                 if (impact?["impactful"]?.GetValue<bool>() == true)
                 {
                     if (!pr.GetValue(json)) ctx.Out.Write(ImpactText(impact["impact"] as JsonObject));
@@ -1194,6 +1374,7 @@ public static class Commands
                 }
                 if (!string.Equals(typed.Trim(), code, StringComparison.Ordinal)) { ctx.Err.WriteLine("The code did not match. Nothing was changed."); exit = ExitCodes.Business; return; }
                 confirmed = typed.Trim();
+                ctx.LiveFirm = confirmed;
             }
             else if (!pr.GetValue(applyYes) && pr.GetValue(json))
                 throw new CliException(ExitCodes.Usage, "CONFIRM_NEEDED", "With --json, add --yes (nothing is asked in JSON mode).");   // review P1.4a K8
@@ -1212,12 +1393,17 @@ public static class Commands
             {
                 var body = new JsonObject { ["section"] = "program", ["planHash"] = program!.PlanHash, ["expected"] = program.Expected, ["values"] = program.Values };
                 Mark(body);
-                var result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
-                    ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
-                applied += result["applied"]?.GetValue<int>() ?? 0;
-                foreach (var n in (result["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
+                JsonObject? result = null;
+                try
+                {
+                    result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
+                        ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
+                }
+                catch (CliException e) when (InoLater(e)) { }
+                applied += result?["applied"]?.GetValue<int>() ?? 0;
+                foreach (var n in (result?["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
             }
-            if (tierOps.Count > 0)
+            if (tierOps.Count > 0 && !inoLater)
             {
                 var body = TierBody();
                 if (impact?["impactful"]?.GetValue<bool>() == true) { body["allowMemberImpact"] = true; body["impactHash"] = impact["impactHash"]?.DeepClone(); }
@@ -1227,6 +1413,7 @@ public static class Commands
                     result = await InoLogin.ManageAsync(ctx, name, tgt, HttpMethod.Post, "config/apply", body, Guid.NewGuid().ToString("N"), ct) as JsonObject
                         ?? throw new CliException(ExitCodes.Network, "UNEXPECTED", "The engine sent no result.");
                 }
+                catch (CliException e) when (InoLater(e)) { result = new JsonObject { ["applied"] = 0 }; }
                 catch (CliException e) when (applied > 0)
                 {
                     // The program part is done: say so with the tiers' refusal instead of losing it (review P1.4b K7).
@@ -1444,7 +1631,7 @@ public static class Commands
         posCmd.Subcommands.Add(ffCmd);
         root.Subcommands.Add(posCmd);
 
-        var keysCmd = new Command("keys", "API keys of this tenant's channels; needs `ino login` (creating needs the integration:write scope, test tenants)");
+        var keysCmd = new Command("keys", "API keys of this tenant's channels; needs `ino login` (creating needs the integration:write scope; on a live firm integration:write:live)");
         var keysList = new Command("list", "List API keys (prefix, channel, status, last use); secrets are never shown again");
         Bind(keysList, async pr =>
         {
@@ -1463,7 +1650,7 @@ public static class Commands
         var kSave = new Option<string?>("--save-profile") { Description = "Store the key and secret in the keychain as a new channel profile with this name (recommended). It becomes the default only when the default is a sign-in-only profile, and the output says so" };
         var kEnv = new Option<string?>("--env-file") { Description = "Write INO_BASE_URL, INO_CHANNEL, INO_ENVIRONMENT, INO_API_KEY and INO_HMAC_SECRET to this new file (mode 0600; an existing file is not overwritten), the names the connector templates and the CLI read" };
         var kShow = new Option<bool>("--show-secret") { Description = "Print the key and secret here (they end up in your terminal history or an AI agent's transcript)" };
-        var keysCreate = new Command("create", "Create an API key for a channel (test tenants). The secret is shown once: keep it with --save-profile, --env-file or --show-secret")
+        var keysCreate = new Command("create", "Create an API key for a channel. The secret is shown once: keep it with --save-profile, --env-file or --show-secret")
             { kChannel, kName, kDescription, kScopes, kFull, kExpires, kSave, kEnv, kShow };
         Bind(keysCreate, async pr =>
         {
@@ -1496,7 +1683,7 @@ public static class Commands
         var rEnv = new Option<string?>("--env-file") { Description = "Write INO_BASE_URL, INO_CHANNEL, INO_ENVIRONMENT, INO_API_KEY and INO_HMAC_SECRET to this new file (mode 0600)" };
         var rShow = new Option<bool>("--show-secret") { Description = "Print the new key and secret here" };
         var rUpdate = new Option<string?>("--update-profile") { Description = "The channel profile that holds the old key gets the new key and secret (recommended)" };
-        var keysRotate = new Command("rotate", "Replace an API key with a new one (test tenants); the old key keeps working for --overlap-hours. The new secret is shown once")
+        var keysRotate = new Command("rotate", "Replace an API key with a new one; the old key keeps working for --overlap-hours. The new secret is shown once")
             { rKey, rOverlap, rUpdate, rSave, rEnv, rShow };
         Bind(keysRotate, async pr =>
         {
@@ -1524,7 +1711,7 @@ public static class Commands
         });
         var vReason = new Option<string?>("--reason") { Description = "Why (shown in Power Apps → Developers, at most 200 characters)" };
         var vYes = new Option<bool>("--yes", "-y") { Description = "Revoke without asking (requests with the key are refused from now on)" };
-        var keysRevoke = new Command("revoke", "Revoke an API key (test tenants): requests with it are refused at once. Revoking a replacement does not stop the old key during its overlap")
+        var keysRevoke = new Command("revoke", "Revoke an API key: requests with it are refused at once. Revoking a replacement does not stop the old key during its overlap")
             { rKey, vReason, vYes };
         Bind(keysRevoke, async pr =>
         {
@@ -1640,8 +1827,170 @@ public static class Commands
         keysCmd.Subcommands.Add(keysRevoke);
         root.Subcommands.Add(keysCmd);
 
+        // ---------------------------------------------------------------- campaigns (Ino Console K2.1c2: approval as yourself, Ino storage, test environments)
+        var campaignsCmd = new Command("campaigns", "Campaign approval as yourself on firms that keep their data in Ino (needs `ino login --scopes \"" + ApprovalLogin + "\"`)");
+        var cCode = new Argument<string>("code") { Description = "The campaign code (case-sensitive)" };
+        var cVersion = new Option<long?>("--version") { Description = "The content version you reviewed (`ino campaigns approval <code>` shows it); required when nothing can be asked" };
+        var cReason = new Option<string?>("--reason") { Description = "Why (kept in the campaign's approval history, at most 2000 characters)" };
+        var cYes = new Option<bool>("--yes", "-y") { Description = "Do not ask (the --version you give is the confirmation)" };
+
+        string ApprovalPath(string code) => $"campaigns/{Uri.EscapeDataString(code.Trim())}/approval";
+        async Task<JsonNode?> ApprovalRead(string name, InoLogin.Target target, string code) =>
+            await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Get, ApprovalPath(code), null, null, ct);
+        string PersonOf(JsonNode? p) => p is null ? "nobody" : p["username"] is { } u && !string.IsNullOrEmpty(u.ToString()) ? $"{Safe(p["name"])} ({Safe(u)})" : Safe(p["name"]);
+        string Describe(JsonNode v)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"{Safe(v["name"])} ({Safe(v["code"])}): approval {Safe(v["approvalStatus"])}, content version {Safe(v["contentVersion"])}" +
+                (v["approvalStatus"]?.ToString() == "APPROVED" && v["approvalCoversCurrentContent"]?.GetValue<bool>() == false ? " (changed since it was approved: submit it again)" : ""));
+            foreach (var line in (v["summary"]?.ToString() ?? "").Split('\n')) sb.AppendLine("  " + Safe(JsonValue.Create(line)));
+            if (v["submittedBy"] is { } sb2) sb.AppendLine($"Submitted by {PersonOf(sb2)} on {Safe(v["submittedOn"])}");
+            if (v["decidedBy"] is { } db) sb.AppendLine($"Decided by {PersonOf(db)} on {Safe(v["decidedOn"])}");
+            if (v["rejectionReason"] is { } why) sb.AppendLine($"Rejection reason: {Safe(why)}");
+            if (v["pendingChange"] is { } pc) sb.AppendLine($"Limit change waiting for approval, proposed by {PersonOf(pc["proposedBy"])} on {Safe(pc["proposedOn"])}: {Safe(JsonValue.Create(pc["changes"]?.ToJsonString() ?? ""))}\n  Change fingerprint: {Safe(pc["fingerprint"])} (approve it with `ino campaigns change-approve {Safe(v["code"])} --expected <fingerprint> --yes`)");
+            var history = v["history"]?.AsArray() ?? [];
+            if (history.Count > 0)
+            {
+                sb.AppendLine("History (newest first):");
+                foreach (var h in history.OfType<JsonObject>())
+                    sb.AppendLine($"  {Safe(h["at"])}  {Safe(h["action"]),-8} {PersonOf(h["by"])}  v{Safe(h["contentVersion"])} → {Safe(h["statusAfter"])}{(h["reason"] is { } r ? $"  \"{Safe(r)}\"" : "")}");
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        var cApproval = new Command("approval", "Show a campaign's approval state, its content version, a plain summary of what would run and its decision history") { cCode };
+        Bind(cApproval, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var view = await ApprovalRead(name, InoLogin.TargetOf(prof.BaseUrl), pr.GetValue(cCode)!) ?? throw new CliException(ExitCodes.Business, "NO_DATA", "Ino returned nothing.");
+            Write(ctx, pr.GetValue(json), view, Describe(view));
+        });
+
+        Command Decision(string action, string description, bool needsVersion, bool needsReason)
+        {
+            var cmd = new Command(action, description) { cCode, cReason };
+            if (needsVersion) { cmd.Options.Add(cVersion); cmd.Options.Add(cYes); }
+            Bind(cmd, async pr =>
+            {
+                var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+                var target = InoLogin.TargetOf(prof.BaseUrl);
+                var code = pr.GetValue(cCode)!;
+                var reason = pr.GetValue(cReason);
+                if (needsReason && string.IsNullOrWhiteSpace(reason)) throw new CliException(ExitCodes.Usage, "REASON_NEEDED", "Give a reason with --reason.");
+                long? version = needsVersion ? pr.GetValue(cVersion) : null;
+                if (needsVersion && version is null)
+                {
+                    if (pr.GetValue(json) || pr.GetValue(cYes) || !ctx.InputIsTerminal || ctx.IsCi)
+                        throw new CliException(ExitCodes.Usage, "VERSION_NEEDED", $"Give the content version you reviewed with --version (`ino campaigns approval {Safe(JsonValue.Create(code))}` shows it).");
+                    var view = await ApprovalRead(name, target, code) ?? throw new CliException(ExitCodes.Business, "NO_DATA", "Ino returned nothing.");
+                    ctx.Out.WriteLine(Describe(view));
+                    version = view["contentVersion"]?.GetValue<long>();
+                    ctx.Out.Write($"{char.ToUpperInvariant(action[0])}{action[1..]} content version {version}? [y/N] ");
+                    if ((ctx.In.ReadLine() ?? "").Trim().ToLowerInvariant() is not ("y" or "yes")) { ctx.Err.WriteLine("Nothing was changed."); exit = ExitCodes.Business; return; }
+                }
+                var body = new JsonObject { ["action"] = action, ["reason"] = reason, ["contentVersion"] = version };
+                JsonNode? result = null;
+                // A lost answer is retried: the engine answers "already" when the same decision was recorded.
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { result = await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Post, ApprovalPath(code), body, null, ct); break; }
+                    catch (Exception e) when (attempt < 3 && (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested || e is CliException { Code: "UNAVAILABLE" or "TEMPORARILY_UNAVAILABLE" }))
+                    { await ctx.Delay(TimeSpan.FromSeconds(2 * attempt), ct); }
+                    catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested)
+                    { throw new CliException(ExitCodes.Network, "UNCERTAIN", $"Ino did not confirm the decision. Run `ino campaigns approval {Safe(JsonValue.Create(code))}` to see whether it was recorded."); }
+                }
+                var already = result?["already"]?.GetValue<bool>() == true;
+                Write(ctx, pr.GetValue(json), result ?? new JsonObject(),
+                    $"{Safe(result?["code"])}: approval {Safe(result?["approvalStatus"])}{(already ? " (this decision was already recorded)" : "")}.");
+            });
+            return cmd;
+        }
+
+        campaignsCmd.Subcommands.Add(cApproval);
+        campaignsCmd.Subcommands.Add(Decision("submit", "Submit the campaign for approval (needs a Campaign Designer, Campaign Approver or Program Admin role)", needsVersion: true, needsReason: false));
+        campaignsCmd.Subcommands.Add(Decision("withdraw", "Withdraw a campaign that is waiting for approval (the person who submitted it, or a Campaign Approver)", needsVersion: false, needsReason: false));
+        campaignsCmd.Subcommands.Add(Decision("approve", "Approve the content version you reviewed (Campaign Approver; never your own submission or work)", needsVersion: true, needsReason: false));
+        campaignsCmd.Subcommands.Add(Decision("reject", "Reject a campaign that is waiting for approval, with a reason (Campaign Approver)", needsVersion: false, needsReason: true));
+        campaignsCmd.Subcommands.Add(Decision("discard", "Close a draft you no longer need (the draft of a live campaign, or a campaign that was never approved or run); its history is kept", needsVersion: false, needsReason: false));
+
+        // K1.3d (F4): limit changes of a live campaign; the live campaign runs unchanged until another Campaign Approver approves the change.
+        string ChangePath(string code) => $"campaigns/{Uri.EscapeDataString(code.Trim())}/change";
+        var chBudget = new Option<decimal?>("--budget") { Description = "New budget limit" };
+        var chTotal = new Option<int?>("--max-total") { Description = "New limit of uses in total" };
+        var chPerMember = new Option<int?>("--max-per-member") { Description = "New limit of uses per member" };
+        var chControl = new Option<int?>("--control") { Description = "New hold-out (control group) percentage, 1-50" };
+        var chEnd = new Option<string?>("--end") { Description = "New end, UTC: yyyy-MM-ddTHH:mmZ" };
+        async Task ChangeCall(ParseResult pr, string action, JsonObject body, string code)
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            body["action"] = action;
+            JsonNode? result;
+            try { result = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Post, ChangePath(code), body, null, ct); }
+            catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested)
+            { throw new CliException(ExitCodes.Network, "UNCERTAIN", $"Ino did not confirm. Run `ino campaigns approval {Safe(JsonValue.Create(code))}` to see whether it was recorded."); }
+            var already = result?["already"]?.GetValue<bool>() == true;
+            Write(ctx, pr.GetValue(json), result ?? new JsonObject(),
+                $"{Safe(result?["code"])}: change {Safe(result?["result"])}{(already ? " (this step was already recorded)" : "")}.");
+        }
+        var chPropose = new Command("change", "Propose a limit change of a live campaign (budget, use limits, hold-out, end); it applies when another Campaign Approver approves it")
+            { cCode, chBudget, chTotal, chPerMember, chControl, chEnd, cReason };
+        Bind(chPropose, async pr =>
+        {
+            var changes = new JsonObject();
+            if (pr.GetValue(chBudget) is { } b) changes["budgetLimit"] = b;
+            if (pr.GetValue(chTotal) is { } t) changes["maxUsageTotal"] = t;
+            if (pr.GetValue(chPerMember) is { } m) changes["maxUsagePerCustomer"] = m;
+            if (pr.GetValue(chControl) is { } c) changes["controlPercent"] = c;
+            if (pr.GetValue(chEnd) is { } e) changes["endDate"] = e;
+            if (changes.Count == 0) throw new CliException(ExitCodes.Usage, "NO_CHANGE", "Give at least one of --budget, --max-total, --max-per-member, --control, --end.");
+            await ChangeCall(pr, "propose", new JsonObject { ["changes"] = changes, ["reason"] = pr.GetValue(cReason) }, pr.GetValue(cCode)!);
+        });
+        // The decision names the change it was taken on (the pending fingerprint): a change replaced in between is refused, never approved unseen.
+        async Task<string> PendingOf(ParseResult pr, string code, bool show)
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var view = await ApprovalRead(name, InoLogin.TargetOf(prof.BaseUrl), code) ?? throw new CliException(ExitCodes.Business, "NO_DATA", "Ino returned nothing.");
+            if (show) ctx.Out.WriteLine(Describe(view));
+            return view["pendingChange"]?["fingerprint"]?.ToString()
+                ?? throw new CliException(ExitCodes.Business, "NO_CHANGE", "There is no change waiting for approval on this campaign.");
+        }
+        var chExpected = new Option<string?>("--expected") { Description = "The change fingerprint you reviewed (ino campaigns approval shows it); needed with --yes" };
+        var chApprove = new Command("change-approve", "Approve the limit change waiting on a live campaign (Campaign Approver; never your own proposal)") { cCode, cYes, chExpected };
+        Bind(chApprove, async pr =>
+        {
+            var code = pr.GetValue(cCode)!;
+            var ask = !pr.GetValue(cYes);
+            if (ask && (pr.GetValue(json) || !ctx.InputIsTerminal || ctx.IsCi))
+                throw new CliException(ExitCodes.Usage, "CONFIRM_NEEDED", $"Review it with `ino campaigns approval {Safe(JsonValue.Create(code))}`, then approve with --expected <fingerprint> --yes.");
+            // Review K1.3d (Kapı K #3): without the prompt, the fingerprint you reviewed is the confirmation; a change replaced since is refused.
+            var given = pr.GetValue(chExpected)?.Trim();
+            if (!ask && string.IsNullOrEmpty(given))
+                throw new CliException(ExitCodes.Usage, "EXPECTED_NEEDED", $"With --yes, give the change you reviewed: --expected <fingerprint> (shown by `ino campaigns approval {Safe(JsonValue.Create(code))}`).");
+            var expected = ask ? await PendingOf(pr, code, show: true) : given!;
+            if (ask)
+            {
+                ctx.Out.Write("Approve this limit change? [y/N] ");
+                if ((ctx.In.ReadLine() ?? "").Trim().ToLowerInvariant() is not ("y" or "yes")) { ctx.Err.WriteLine("Nothing was changed."); exit = ExitCodes.Business; return; }
+            }
+            await ChangeCall(pr, "approve", new JsonObject { ["expected"] = expected }, code);
+        });
+        var chReject = new Command("change-reject", "Reject the limit change waiting on a live campaign, with a reason (Campaign Approver)") { cCode, cReason };
+        Bind(chReject, async pr =>
+        {
+            if (string.IsNullOrWhiteSpace(pr.GetValue(cReason))) throw new CliException(ExitCodes.Usage, "REASON_NEEDED", "Give a reason with --reason.");
+            var code = pr.GetValue(cCode)!;
+            await ChangeCall(pr, "reject", new JsonObject { ["reason"] = pr.GetValue(cReason), ["expected"] = await PendingOf(pr, code, show: false) }, code);
+        });
+        var chWithdraw = new Command("change-withdraw", "Withdraw the limit change waiting on a live campaign (the person who proposed it, or a Campaign Approver)") { cCode };
+        Bind(chWithdraw, async pr => await ChangeCall(pr, "withdraw", new JsonObject(), pr.GetValue(cCode)!));
+        campaignsCmd.Subcommands.Add(chPropose);
+        campaignsCmd.Subcommands.Add(chApprove);
+        campaignsCmd.Subcommands.Add(chReject);
+        campaignsCmd.Subcommands.Add(chWithdraw);
+        root.Subcommands.Add(campaignsCmd);
+
         // ---------------------------------------------------------------- marketing (MCP/CLI P1c.1: your own marketing tool)
-        var marketing = new Command("marketing", "Marketing Activation connections; connect a marketing tool you run yourself (test tenants; needs `ino login`)");
+        var marketing = new Command("marketing", "Marketing Activation connections; connect a marketing tool you run yourself (needs `ino login`)");
         var mList = new Command("list", "Marketing connections of this tenant with their status");
         Bind(mList, async pr =>
         {
@@ -2162,7 +2511,7 @@ public static class Commands
             {
                 "marketing" => "Then connect it: ino marketing connect --definition <id> --version <v> … (or Power Apps → Marketing Activation → Your own package).",
                 "posFile" => "Then pin it to a channel: Power Apps → Integrations → Channels → the channel → POS file format.",
-                _ => "Then: ino connector package preview <id> <v> --set … and install (test tenants).",
+                _ => "Then: ino connector package preview <id> <v> --set … and install.",
             };
             Write(ctx, pr.GetValue(json), new JsonObject { ["id"] = e.Id, ["runtime"] = e.Runtime, ["file"] = got.File, ["savedAs"] = got.Id, ["version"] = got.Version, ["shape"] = got.Shape,
                 ["bytes"] = got.Bytes, ["sha256"] = e.Definition!.Sha256, ["asOwn"] = got.AsOwn, ["signedByTryino"] = c.SignedByTryino },
@@ -2170,9 +2519,10 @@ public static class Commands
         });
         // Ino Hub H1c: install an approved definition package in one go: download it, check its SHA-256 against the signed catalog, save it as the
         // firm's own package (the engine records it as an unchanged copy of the Hub entry, IL9b-2), show what it would touch, and install with --yes.
-        // Same gates as `ino connector package install`: test tenant, connector:install scope, Connector Installer role.
-        var hiAs = new Option<string>("--as") { Description = "Your package id for it (local_<name>)", Required = true };
-        var hubInstall = new Command("install", "Install an approved definition package on this test tenant: download, check against the signed catalog, save as your own package, show what it touches, --yes installs")
+        // Same gates as `ino connector package install`: connector:install scope, Connector Installer role. A marketing tool and a POS file format
+        // are only saved: they start working when they are connected to an account or pinned to a channel, which is its own step.
+        var hiAs = new Option<string?>("--as") { Description = "Your package id for it (default: local_ and the rest of the Hub id)" };
+        var hubInstall = new Command("install", "Get an approved definition package into this environment: download, check against the signed catalog, save it as your own package. A marketing tool is connected next; other connectors show what they touch and --yes installs them")
             { hubId, hiAs, piSet, piCredential, piName, piYes };
         Bind(hubInstall, async pr =>
         {
@@ -2180,10 +2530,6 @@ public static class Commands
             var e = Find(c, pr.GetValue(hubId)!);
             if (e.Runtime != "definition" || e.Definition is null)
                 throw new CliException(ExitCodes.Usage, "NOT_A_DEFINITION", $"{e.Id} is a connector you run yourself: `ino hub get {e.Id}` shows how to run it.");
-            if (e.Definition.Shape is "marketing" or "posFile")
-                throw new CliException(ExitCodes.Usage, "NOT_INSTALLABLE", e.Definition.Shape == "marketing"
-                    ? $"{e.Id} is a marketing tool package: `ino hub get {e.Id} --as-own local_<name>`, save it, then `ino marketing connect --definition …`."
-                    : $"{e.Id} is a POS file format: `ino hub get {e.Id} --as-own local_<name>`, save it, then pin it to a channel in Power Apps.");
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
             var target = InoLogin.TargetOf(prof.BaseUrl);
             var dir = Directory.CreateTempSubdirectory("ino-hub-").FullName;
@@ -2191,7 +2537,7 @@ public static class Commands
             HubTool.DownloadedDefinition got;
             try
             {
-                got = await HubTool.GetDefinitionAsync(ctx, e, Path.Combine(dir, "connector.json"), pr.GetValue(hiAs), ct);
+                got = await HubTool.GetDefinitionAsync(ctx, e, Path.Combine(dir, "connector.json"), pr.GetValue(hiAs) ?? "local_" + e.Id[(e.Id.IndexOf('_') + 1)..], ct);
                 raw = await File.ReadAllBytesAsync(got.File, ct);
             }
             finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
@@ -2203,9 +2549,17 @@ public static class Commands
                 { await ctx.Delay(TimeSpan.FromSeconds(2 * attempt), ct); }
             }
             var (id, version) = (saved?["id"]?.ToString() ?? got.Id, saved?["version"]?.ToString() ?? got.Version);
+            var test = c.SignedByTryino ? "" : "TEST catalog, not signed by Tryino.\n";
+            if (e.Definition.Shape is "marketing" or "posFile")
+            {
+                Write(ctx, pr.GetValue(json), new JsonObject { ["id"] = id, ["version"] = version, ["hubId"] = e.Id, ["shape"] = e.Definition.Shape, ["created"] = saved?["created"]?.DeepClone() },
+                    $"{test}{e.Name} ({e.Id} {e.Version}, SHA-256 checked) is in {target.Tenant} as {id} {version}. Nothing is sent to it yet.\n" + (e.Definition.Shape == "marketing"
+                        ? $"Connect your account: Ino Console, Connectors, {e.Name}. Or here: ino marketing connect --definition {id} --version {version}"
+                        : $"Use it for a channel's files: ino pos file-format set <channel> --definition {id} --version {version}"));
+                return;
+            }
             var body = InstallBody(pr);
             var preview = await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Post, PackagePath(id, version, "preview"), body.DeepClone(), null, ct);
-            var test = c.SignedByTryino ? "" : "TEST catalog, not signed by Tryino.\n";
             var summary = $"{test}{e.Name} ({e.Id} {e.Version}, SHA-256 checked) saved as {id} {version}.\n" + AccessText(preview);
             if (!pr.GetValue(piYes))
                 throw new CliException(ExitCodes.Usage, "CONFIRM", summary + "\nNothing was installed. Run again with --yes to install it with exactly this access.");
@@ -2516,8 +2870,13 @@ public static class Commands
     internal static string Value(JsonNode? n, string empty) =>
         n is null ? empty : n is JsonValue v && v.TryGetValue<string>(out var text) ? Safe(JsonValue.Create(text)) : Safe(JsonValue.Create(n.ToJsonString(Readable)));
 
+    internal const string ApprovalLogin = "offline_access docs:read integration:read loyalty:read campaigns:approve";
+
     /// <summary>Text from the engine that callers or firm admins wrote (paths, channels, errors): control characters never reach the terminal (review MC1 1).</summary>
-    internal static string Safe(JsonNode? n) => n is null ? "" : new string(n.ToString().Select(c => char.IsControl(c) ? '?' : c).ToArray());
+    internal static string Safe(JsonNode? n) => n is null ? "" : new string(n.ToString().Select(c => char.IsControl(c) || IsDirectionMark(c) ? '?' : c).ToArray());
+
+    /// <summary>Kapı S K2.1c4: direction overrides would reorder what the terminal shows (a reward value moved next to another line's text).</summary>
+    static bool IsDirectionMark(char c) => c is '\u200E' or '\u200F' or '\u061C' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
     static void WriteError(CliContext ctx, bool asJson, string code, string message, string? hint = null)
     {

@@ -356,8 +356,48 @@ public class ApplyCommandTests
         export["environment"] = "live";
         var (live, _, liveErr) = await h.Run("--profile", "dev", "apply", dir, "--yes");
         Assert.Equal(ExitCodes.Usage, live);
-        Assert.Contains("test firms only", liveErr);
+        Assert.Contains("is for test firms", liveErr);
         Assert.Single(posts);
+    }
+
+    [Fact]      // K2.1c1: a firm on Ino storage refuses program changes for now; apply says so once and does not fail
+    public async Task Apply_notes_program_changes_that_wait_for_ino_storage_and_exits_cleanly()
+    {
+        using var h = new Harness();
+        var posts = 0;
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = "test", name = "Dana Whitfield", scope = "offline_access integration:read integration:write", exp = 1900000000 })}}","refresh_token":"rt-1"}""");
+            if (path == "/t/tabc1234/manage/v1/config") return RouteHandler.Json($$"""{"data":{{Export}}}""");
+            if (path == "/t/tabc1234/manage/v1/config/apply" && req.Method == HttpMethod.Post)
+            {
+                posts++;
+                return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(
+                    """{"error":"not_on_ino_storage_yet","message":"Program and tier changes through `ino apply` are not available yet for firms on Ino storage; they arrive in a later release."}""",
+                    Encoding.UTF8, "application/json") };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+        var dir = Path.Combine(h.Dir, "setup");
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "init", dir)).Code);
+        var program = Path.Combine(dir, "program/program.yaml");
+        File.WriteAllText(program, File.ReadAllText(program).Replace("pointvalue: 0.01", "pointvalue: 0.02"));
+        var (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
+        Assert.True(code == ExitCodes.Ok, err + output);
+        Assert.Equal(1, posts);
+        var all = output + err;
+        Assert.Contains("Not applied: Program and tier changes", all);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(all, "Not applied:"));
     }
 
     [Theory]      // E2E TR finding 13: a preview with no effect needs no --allow-member-impact

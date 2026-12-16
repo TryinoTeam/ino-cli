@@ -221,4 +221,66 @@ public class HubDefinitionTests
         Assert.Contains("SHA-256", err);
         Assert.Equal(0, calls);                                               // nothing reached the firm
     }
+
+    /// <summary>Signs in to a firm whose environment is <paramref name="env"/> and records what reaches its Management API.</summary>
+    static async Task<List<string>> SignIn(Harness h, string env)
+    {
+        var writes = new List<string>();
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = env, name = "Dana Whitfield", scope = "offline_access integration:read integration:write:live", exp = 1900000000 })}}","refresh_token":"rt-1"}""");
+            if (req.Method != HttpMethod.Get) writes.Add($"{path} {Encoding.UTF8.GetString(body)}");
+            return path == "/t/tabc1234/manage/v1/connector-packages"
+                ? RouteHandler.Json("""{"data":{"id":"local_harbor-pos","version":"1.2.0","sha256":"ab","created":true}}""")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+        return writes;
+    }
+
+    static (string Envelope, byte[] File) Marketing()
+    {
+        var file = Encoding.UTF8.GetBytes("""{ "id": "harborlane_harbor-pos", "name": "Harbor Mail", "category": "MARKETING", "version": "1.2.0", "schemaVersion": 1, "marketing": {} }""");
+        return (Envelope(file, e => { e["kind"] = "marketing"; e["category"] = "MARKETING"; e["definition"]!["shape"] = "marketing"; e["definition"]!["category"] = "MARKETING"; }), file);
+    }
+
+    [Fact]
+    public async Task Hub_install_brings_a_marketing_tool_into_the_environment_and_says_how_to_connect_it()
+    {
+        var (env, file) = Marketing();
+        using var h = With(env, new(file));
+        var writes = await SignIn(h, "test");
+        var (code, output, err) = await h.Run("--profile", "dev", "hub", "install", Id);
+        Assert.True(code == ExitCodes.Ok, err + output);
+        Assert.Contains("\"id\": \"local_harbor-pos\"", Assert.Single(writes));          // the Hub id's own part is the default id; nothing else is called
+        Assert.Contains("Connect your account: Ino Console, Connectors", output);
+        Assert.Contains("ino marketing connect --definition local_harbor-pos --version 1.2.0", output);
+    }
+
+    [Fact]
+    public async Task A_write_to_a_live_firm_needs_its_code()
+    {
+        var (env, file) = Marketing();
+        using var h = With(env, new(file));
+        var writes = await SignIn(h, "live");
+        var (code, _, err) = await h.Run("--profile", "dev", "hub", "install", Id);
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("--live-firm tabc1234", err);
+        (code, _, err) = await h.Run("--profile", "dev", "--live-firm", "tother00", "hub", "install", Id);
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("not its code", err);
+        Assert.Empty(writes);
+        (code, var output, err) = await h.Run("--profile", "dev", "--live-firm", "tabc1234", "hub", "install", Id);
+        Assert.True(code == ExitCodes.Ok, err + output);
+        Assert.Single(writes);
+    }
 }

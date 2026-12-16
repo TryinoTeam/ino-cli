@@ -63,6 +63,8 @@ sealed class Harness : IDisposable
     /// <summary>git and other captured commands (`ino hub submit`).</summary>
     public Func<string, string[], string, (int Code, string Out)>? Capture;
     public Func<TimeSpan, CancellationToken, Task> Delay = (_, _) => Task.CompletedTask;
+    /// <summary>Behave as if a person types at a terminal (questions are asked; stdin answers them).</summary>
+    public bool Terminal;
     public CancellationToken Token;
     public string ConfigPath => Path.Combine(Dir, "ino", "config.json");
     public ProfileStore Store => new(Secrets, ConfigPath, Env, Dir);
@@ -72,7 +74,7 @@ sealed class Harness : IDisposable
         var o = new StringWriter(); var e = new StringWriter();
         var ctx = new CliContext
         {
-            Out = o, Err = e, In = new StringReader(stdin), InputIsTerminal = false, Env = Env, Profiles = Store,
+            Out = o, Err = e, In = new StringReader(stdin), InputIsTerminal = Terminal, Env = Env, Profiles = Store,
             ClientFactory = (c, l) => new ChannelClient(c, Api ?? Http) { Lock = l },
             LocalHandler = Local, Delay = Delay, HubHandler = Hub, Capture = Capture, OpenBrowser = Browser, AuthHandler = Auth,
             McpInput = McpIn, McpOutput = McpOut,
