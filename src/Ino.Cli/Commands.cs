@@ -810,8 +810,9 @@ public static class Commands
         string Human(JsonObject w) => w["organization"] is { } o ? $"{w["name"]} · organization {o} (My Ino) · scopes: {w["scopes"]}"
             : $"{w["name"]} · tenant {w["tenant"]} ({w["environment"]}) · scopes: {w["scopes"]}";
         var loginScopes = new Option<string?>("--scopes") { Description = $"Scopes to ask for (space separated). Default: \"{InoLogin.DefaultScopes}\"; for My Ino (…/o/<organization>) \"{InoLogin.OrganizationScopes}\"" };
+        var loginFull = new Option<bool>("--full") { Description = "Ask for everything the command line can do in this environment (what you may do is still your role); members' names and contacts need --scopes with members:profile. On a live firm the sign-in lasts an hour" };
         var loginBase = new Option<string?>("--base-url") { Description = "Ino Cloud address: https://api.inoloyalty.com/t/<tenant> for a firm, https://api.inoloyalty.com/o/<organization> for My Ino. Makes a sign-in-only profile (no channel key) named after the tenant or organization, or --profile" };
-        var login = new Command("login", "Sign in as yourself (Microsoft account of the tenant or organization) for the profile's address; the refresh token stays in the keychain") { loginScopes, loginBase };
+        var login = new Command("login", "Sign in as yourself (Microsoft account of the tenant or organization) for the profile's address; the refresh token stays in the keychain") { loginScopes, loginFull, loginBase };
         Bind(login, async pr =>
         {
             var address = pr.GetValue(loginBase);
@@ -824,8 +825,10 @@ public static class Commands
                     throw new CliException(ExitCodes.Usage, "BAD_PROFILE_NAME", $"{name} cannot be a profile name; pass --profile <name> (letters, digits, - and _).");
                 }
             var target = InoLogin.TargetOf(address ?? ctx.Profiles.ResolveForLogin(name).Profile.BaseUrl);
+            if (pr.GetValue(loginFull) && pr.GetValue(loginScopes) is not null) throw new CliException(ExitCodes.Usage, "SCOPES_AND_FULL", "Give --full or --scopes, not both.");
             ctx.Profiles.ProbeLoginStore(name);
-            var s = await InoLogin.LoginAsync(ctx, target, pr.GetValue(loginScopes) ?? (target.IsOrganization ? InoLogin.OrganizationScopes : InoLogin.DefaultScopes), ct);
+            var s = await InoLogin.LoginAsync(ctx, target, pr.GetValue(loginScopes) ?? (target.IsOrganization ? InoLogin.OrganizationScopes
+                : pr.GetValue(loginFull) ? await InoLogin.FullScopesAsync(ctx, target, ct) : InoLogin.DefaultScopes), ct);
             var created = false;
             try
             {
@@ -1845,8 +1848,46 @@ public static class Commands
         keysCmd.Subcommands.Add(keysRevoke);
         root.Subcommands.Add(keysCmd);
 
+        // ---------------------------------------------------------------- console (2026-12-16: everything Ino Console can do)
+        var consoleCmd = new Command("console", "Everything Ino Console can do, as yourself: campaigns, segments, vouchers, program, members, marketing tools, keys, webhooks, reports… (needs `ino login --scopes \"" + ConsoleOps.Login + "\"`)");
+        var oArea = new Argument<string?>("area") { Description = "One area, e.g. vouchers", Arity = ArgumentArity.ZeroOrOne };
+        var oList = new Command("list", "The operations, by area") { oArea };
+        Bind(oList, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var catalog = await ConsoleOps.CatalogAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), ct);
+            Write(ctx, pr.GetValue(json), catalog, ConsoleOps.ListText(catalog, pr.GetValue(oArea)));
+        });
+        var oName = new Argument<string>("operation") { Description = "The operation, e.g. vouchers.create" };
+        var oDescribe = new Command("describe", "One operation: its values, filters, body and answer") { oName };
+        Bind(oDescribe, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var op = ConsoleOps.Find(await ConsoleOps.CatalogAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), ct), pr.GetValue(oName)!);
+            Write(ctx, pr.GetValue(json), op, ConsoleOps.DescribeText(op));
+        });
+        var oValues = new Argument<string[]>("values") { Description = "name=value: the operation's values and filters, e.g. id=… status=ACTIVE", Arity = ArgumentArity.ZeroOrMore };
+        var oData = new Option<string?>("--data", "-d") { Description = "The body: JSON, @file or @- (stdin); never a secret" };
+        var oFile = new Option<string?>("--file") { Description = "The picture of games.picture-upload" };
+        var oOutput = new Option<string?>("--output", "-o") { Description = "Write the answer to this new file (mode 0600); required for exports, pictures and secrets shown once" };
+        var oSecretEnv = new Option<string?>("--secret-env") { Description = "An environment variable that holds the secret the operation takes (otherwise it is asked for)" };
+        var oSecretFile = new Option<string?>("--secret-file") { Description = "A file (mode 0600) that holds the secret the operation takes" };
+        var oIdem = new Option<string?>("--idempotency-key") { Description = "The id of an earlier try, to run the same change again without doing it twice" };
+        var cYesAll = new Option<bool>("--yes", "-y") { Description = "Do not ask before approving or rejecting" };
+        var oRun = new Command("run", "Run one operation") { oName, oValues, oData, oFile, oOutput, oSecretEnv, oSecretFile, oIdem, cYesAll };
+        Bind(oRun, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            await ConsoleOps.RunAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), new(pr.GetValue(oName)!, pr.GetValue(oValues) ?? [], ParseBody(ctx, pr.GetValue(oData)), pr.GetValue(oFile), pr.GetValue(oOutput),
+                pr.GetValue(oSecretEnv), pr.GetValue(oSecretFile), pr.GetValue(oIdem), pr.GetValue(cYesAll), pr.GetValue(json)), ct);
+        });
+        consoleCmd.Subcommands.Add(oList);
+        consoleCmd.Subcommands.Add(oDescribe);
+        consoleCmd.Subcommands.Add(oRun);
+        root.Subcommands.Add(consoleCmd);
+
         // ---------------------------------------------------------------- campaigns (Ino Console K2.1c2: approval as yourself, Ino storage, test environments)
-        var campaignsCmd = new Command("campaigns", "Campaign approval as yourself on firms that keep their data in Ino (needs `ino login --scopes \"" + ApprovalLogin + "\"`)");
+        var campaignsCmd = new Command("campaigns", "Campaigns as yourself: list, approve, start and pause, on firms that keep their data in Ino (needs `ino login --scopes \"" + ApprovalLogin + "\"`)");
         var cCode = new Argument<string>("code") { Description = "The campaign code (case-sensitive)" };
         var cVersion = new Option<long?>("--version") { Description = "The content version you reviewed (`ino campaigns approval <code>` shows it); required when nothing can be asked" };
         var cReason = new Option<string?>("--reason") { Description = "Why (kept in the campaign's approval history, at most 2000 characters)" };
@@ -1925,6 +1966,75 @@ public static class Commands
         }
 
         campaignsCmd.Subcommands.Add(cApproval);
+
+        // A change that can be repeated safely (the engine answers "already"): a lost answer is tried again, then said.
+        async Task<JsonNode?> Repeatable(string name, InoLogin.Target target, string path, string look)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try { return await InoLogin.ManageAsync(ctx, name, target, HttpMethod.Post, path, new JsonObject(), null, ct); }
+                catch (Exception e) when (attempt < 3 && (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested || e is CliException { Code: "UNAVAILABLE" or "TEMPORARILY_UNAVAILABLE" }))
+                { await ctx.Delay(TimeSpan.FromSeconds(2 * attempt), ct); }
+                catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested)
+                { throw new CliException(ExitCodes.Network, "UNCERTAIN", $"Ino did not confirm. Run `{look}` to see whether it changed."); }
+            }
+        }
+        var cList = new Command("list", "The firm's campaigns: status, approval, dates and what they gave so far");
+        Bind(cList, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var r = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Get, "campaigns", null, null, ct);
+            var rows = (r?["campaigns"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
+            Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? "No campaigns yet." : string.Join("\n", rows.Select(c =>
+                $"{Safe(c["code"])}  {Safe(c["name"])}: {(c["live"]?.GetValue<bool>() == true ? "RUNNING" : Safe(c["status"]))}, approval {Safe(c["approval"])}, {Day(c["start"])} to {Day(c["end"])}"
+                + (c["sales"] is null ? "" : $", {Safe(c["sales"])} {Safe(r?["currency"])} sales, {Safe(c["points"])} points"))));
+        });
+        campaignsCmd.Subcommands.Add(cList);
+        Command Run(string action, string path, string description, string done)
+        {
+            var cmd = new Command(action, description) { cCode };
+            Bind(cmd, async pr =>
+            {
+                var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+                var code = pr.GetValue(cCode)!;
+                var r = await Repeatable(name, InoLogin.TargetOf(prof.BaseUrl), $"campaigns/{Uri.EscapeDataString(code.Trim())}/{path}", "ino campaigns list");
+                Write(ctx, pr.GetValue(json), r ?? new JsonObject(), $"{Safe(r?["code"])}: {(r?["already"]?.GetValue<bool>() == true ? $"nothing to do, status {Safe(r?["status"])}" : $"{done}, status {Safe(r?["status"])}")}.");
+            });
+            return cmd;
+        }
+        campaignsCmd.Subcommands.Add(Run("start", "resume", "Start an approved campaign, or a paused one again (Campaign Designer, Campaign Approver or Program Admin); it runs on its own days and dates", "started"));
+        campaignsCmd.Subcommands.Add(Run("pause", "pause", "Pause a running campaign; its approval stays, `start` runs it again", "paused"));
+
+        // ---------------------------------------------------------------- segments
+        var segmentsCmd = new Command("segments", "Segments as yourself: list, switch on and off, refresh, on firms that keep their data in Ino (needs `ino login --scopes \"" + ApprovalLogin + "\"`)");
+        var sCode = new Argument<string>("code") { Description = "The segment code" };
+        var sList = new Command("list", "The firm's segments with their rule and member count");
+        Bind(sList, async pr =>
+        {
+            var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var r = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Get, "segments", null, null, ct);
+            var rows = (r?["segments"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? "No segments yet." : string.Join("\n", rows.Select(s =>
+                $"{Safe(s["code"])}  {Safe(s["untrusted"]?["name"])}: {(s["active"]?.GetValue<bool>() == true ? "on" : "off")}, "
+                + (s["lastRefreshedOn"] is null ? "not counted yet" : $"{Safe(s["memberCount"])} member(s)") + (s["untrusted"]?["rule"] is { } rule ? $". {Safe(rule)}" : ""))));
+        });
+        segmentsCmd.Subcommands.Add(sList);
+        Command Switch(string action, string description, string done)
+        {
+            var cmd = new Command(action, description) { sCode };
+            Bind(cmd, async pr =>
+            {
+                var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+                var r = await Repeatable(name, InoLogin.TargetOf(prof.BaseUrl), $"segments/{Uri.EscapeDataString(pr.GetValue(sCode)!.Trim())}/{action}", "ino segments list");
+                Write(ctx, pr.GetValue(json), r ?? new JsonObject(), $"{Safe(r?["code"])}: {(r?["already"]?.GetValue<bool>() == true ? $"already {action}" : done)}.");
+            });
+            return cmd;
+        }
+        segmentsCmd.Subcommands.Add(Switch("on", "Switch a segment on: its members are counted shortly after", "on; its members are counted shortly (ino segments list shows them)"));
+        segmentsCmd.Subcommands.Add(Switch("off", "Switch a segment off (refused while a campaign or another segment uses it)", "off"));
+        segmentsCmd.Subcommands.Add(Switch("refresh", "Count the members of an active segment again now", "refresh asked for (ino segments list shows the result)"));
+        root.Subcommands.Add(segmentsCmd);
         campaignsCmd.Subcommands.Add(Decision("submit", "Submit the campaign for approval (needs a Campaign Designer, Campaign Approver or Program Admin role)", needsVersion: true, needsReason: false));
         campaignsCmd.Subcommands.Add(Decision("withdraw", "Withdraw a campaign that is waiting for approval (the person who submitted it, or a Campaign Approver)", needsVersion: false, needsReason: false));
         campaignsCmd.Subcommands.Add(Decision("approve", "Approve the content version you reviewed (Campaign Approver; never your own submission or work)", needsVersion: true, needsReason: false));
@@ -2888,7 +2998,7 @@ public static class Commands
     internal static string Value(JsonNode? n, string empty) =>
         n is null ? empty : n is JsonValue v && v.TryGetValue<string>(out var text) ? Safe(JsonValue.Create(text)) : Safe(JsonValue.Create(n.ToJsonString(Readable)));
 
-    internal const string ApprovalLogin = "offline_access docs:read integration:read loyalty:read campaigns:approve";
+    internal const string ApprovalLogin = "offline_access docs:read integration:read loyalty:read drafts:write campaigns:approve campaigns:manage segments:manage";
 
     /// <summary>Text from the engine that callers or firm admins wrote (paths, channels, errors): control characters never reach the terminal (review MC1 1).</summary>
     internal static string Safe(JsonNode? n) => n is null ? "" : new string(n.ToString().Select(c => char.IsControl(c) || IsDirectionMark(c) ? '?' : c).ToArray());

@@ -30,10 +30,10 @@ public class CampaignApprovalCommandTests
             {
                 case "/oauth/token":
                     return RouteHandler.Json($$"""{"access_token":"{{token}}","refresh_token":"rt-1"}""");
-                case var p when p.StartsWith("/t/tabc1234/manage/v1/campaigns/", StringComparison.Ordinal) && req.Method == HttpMethod.Get:
+                case var p when (p.StartsWith("/t/tabc1234/manage/v1/campaigns", StringComparison.Ordinal) || p.StartsWith("/t/tabc1234/manage/v1/segments", StringComparison.Ordinal)) && req.Method == HttpMethod.Get:
                     Gets.Add(req.RequestUri.AbsolutePath);
                     return RouteHandler.Json(ViewText);
-                case var p when p.StartsWith("/t/tabc1234/manage/v1/campaigns/", StringComparison.Ordinal) && req.Method == HttpMethod.Post:
+                case var p when (p.StartsWith("/t/tabc1234/manage/v1/campaigns/", StringComparison.Ordinal) || p.StartsWith("/t/tabc1234/manage/v1/segments/", StringComparison.Ordinal)) && req.Method == HttpMethod.Post:
                     Posts.Add((req.RequestUri.AbsolutePath, JsonNode.Parse(text)!));
                     if (Posts.Count <= FailFirstPosts) throw new HttpRequestException("connection reset");
                     if (PostAnswer is { } a) return a;
@@ -120,6 +120,48 @@ public class CampaignApprovalCommandTests
         Assert.True(code == ExitCodes.Ok, err);
         Assert.Equal(2, f.Posts.Count);
         Assert.Contains("already recorded", output);
+    }
+
+    [Fact]
+    public async Task Start_and_pause_are_asked_by_code_and_a_lost_answer_is_tried_again()
+    {
+        var (h, f) = await SignedIn();
+        using var hh = h;
+        f.FailFirstPosts = 1;
+        f.PostAnswer = RouteHandler.Json("""{"data":{"id":"x","code":"DENIM-WKND","status":"ACTIVE","already":false}}""");
+        var (code, output, err) = await h.Run("--profile", "dev", "campaigns", "start", "DENIM-WKND");
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Equal(2, f.Posts.Count);
+        Assert.All(f.Posts, p => Assert.Equal("/t/tabc1234/manage/v1/campaigns/DENIM-WKND/resume", p.Path));
+        Assert.Contains("DENIM-WKND: started, status ACTIVE.", output);
+        f.PostAnswer = RouteHandler.Json("""{"data":{"id":"x","code":"DENIM-WKND","status":"PASSIVE","already":true}}""");
+        (_, output, _) = await h.Run("--profile", "dev", "campaigns", "pause", "DENIM-WKND");
+        Assert.Equal("/t/tabc1234/manage/v1/campaigns/DENIM-WKND/pause", f.Posts[^1].Path);
+        Assert.Contains("nothing to do, status PASSIVE", output);
+    }
+
+    [Fact]
+    public async Task Lists_show_what_runs_and_segments_are_switched_by_code()
+    {
+        var (h, f) = await SignedIn();
+        using var hh = h;
+        f.ViewText = """
+            {"data":{"currency":"TRY","totals":true,"campaigns":[{"code":"WEEKEND-2X","name":"Hafta\u001b[31m Sonu","status":"ACTIVE","approval":"APPROVED","live":true,
+              "start":"2026-12-16T00:00:00+03:00","end":null,"sales":1250.5,"points":40}]}}
+            """;
+        var (code, output, err) = await h.Run("--profile", "dev", "campaigns", "list");
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Contains("RUNNING, approval APPROVED, 2026-12-16 to …, 1250.5 TRY sales, 40 points", output);
+        Assert.DoesNotContain('\u001b', output);
+        f.ViewText = """{"data":{"segments":[{"code":"VIP","active":true,"memberCount":12,"lastRefreshedOn":"2026-12-16T09:00:00Z","untrusted":{"name":"VIP members","rule":"spend is at least 500"}},{"code":"NEW","active":false,"untrusted":{"name":"New"}}]}}""";
+        (_, output, _) = await h.Run("--profile", "dev", "segments", "list");
+        Assert.Contains("VIP  VIP members: on, 12 member(s). spend is at least 500", output);
+        Assert.Contains("NEW  New: off, not counted yet", output);
+        f.PostAnswer = RouteHandler.Json("""{"data":{"code":"NEW","active":true,"already":false}}""");
+        (code, output, err) = await h.Run("--profile", "dev", "segments", "on", "NEW");
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Equal("/t/tabc1234/manage/v1/segments/NEW/on", f.Posts[^1].Path);
+        Assert.Contains("NEW: on;", output);
     }
 
     [Fact]

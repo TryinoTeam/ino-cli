@@ -55,8 +55,16 @@ steps:
 - `ino test run ino-setup/tests` runs them with the channel profile (a test firm's API key; `ino keys create --channel <code> --save-profile <name>`). A failure names the step, the field, and expected vs actual. Use `ino logs tail --outcome failed` to see why the engine refused a call, then fix the setup (not the expectation) when the setup is wrong.
 
 ## 5. Campaigns, segments and connectors
-- Campaigns and segments are not in the setup folder. With the remote MCP (`ino agent setup --client claude-code --remote`, sign-in with `loyalty:read drafts:write` too) use `ino_campaign_draft` and `ino_segment_draft`: they write drafts, and another person with the Campaign Approver role approves them in the Console. Never say a draft is live.
-- A connector comes from Ino Hub into each environment: `ino hub search`, then `ino hub install <hub id>`. A marketing tool is then connected with the firm's own account in the Console → Connectors; the person enters the account's key there, never in this conversation.
+- Campaigns and segments are not in the setup folder. With the remote MCP (`ino agent setup --client claude-code --remote`, sign-in with `loyalty:read drafts:write` too) use `ino_campaign_draft` and `ino_segment_draft`: they write drafts; read them back with `ino_campaign_get` and `ino_segments_search`. Never say a draft is live.
+- In a firm that works in Ino Console the rest is done from here too, after one sign-in: `ino login --full`.
+  - Whatever Ino Console can do, `ino console` can do: `ino console list [area]`, `ino console describe <operation>` (values, filters, body), `ino console run <operation> name=value … --data @body.json`. Do not send the person to the Console for something in that list. Read first (most changes need the `rowVersion`, `version` or `contentVersion` of the current state), tell the person what will change, then run it. The same operations are in the remote MCP as `ino_console_operations`, `ino_console_read` and `ino_console_change` (changes on test firms only).
+  - The person runs these themselves, never you: approving or rejecting, anything that asks for a secret or answers with one (`--output` file), members' personal data, erasure requests. Giving roles is only in Ino Console.
+  1. `ino campaigns approval <code>` shows what would run and its content version; show it to the person, then `ino campaigns submit <code> --version <n>`.
+  2. Another person with the Campaign Approver role approves it (`ino campaigns approve <code> --version <n>` with their own sign-in, or the Console). Never approve for them.
+  3. `ino campaigns start <code>` starts it, `ino campaigns pause <code>` stops it, `ino campaigns list` shows what runs.
+  - `ino segments on <code>` switches a segment on and counts its members; `ino segments list` shows them. A segment must be on and counted before a campaign can use it.
+- In a Power Apps firm approval, start and segment switches are done there.
+- A connector comes from Ino Hub into each environment: `ino hub search`, then `ino hub install <hub id>`. A marketing tool is then connected with the firm's own account: `ino console describe marketing.official-connect`, and the person runs it and types the account's key when it asks (or does it in the Console → Connectors); the key never goes in this conversation. Which members it gets and sending the existing ones: `marketing.audience-*` and `marketing.import-*`.
 
 ## 6. Go live
 - `ino doctor --go-live` must show nothing blocking. Fix approvers and roles in the Console; the person does that.

@@ -30,6 +30,7 @@ The key and secret come from Ino Console or Power Apps → Developers → API ke
 | `ino connector check`, `ino connector status` | Which required scenarios the engine has seen from your key; your connectors' health |
 | `ino hub list / show / get / submit` | The connector store: approved connectors (signed by Tryino), and sending yours for review |
 | `ino mcp serve` | A local MCP server for Claude Code, Claude Desktop, Cursor and VS Code |
+| `ino console list / describe / run` | Everything Ino Console can do, as yourself with your own role: campaigns, segments, vouchers, program and tiers, members, privacy requests, marketing tools, connectors, API keys, webhooks, reports. Sign in with `ino login --full`. Giving roles stays in Ino Console |
 | `ino agent setup` | Installs the Ino skills for your AI assistant |
 | `ino docs search` | The API documentation, offline |
 | `ino login --base-url https://api.inoloyalty.com/o/<organization>`, `ino org …` | My Ino, for Organization Admins: your organization's environments, people, roles (yours too: `ino org role grant <env> me <role>`), notices and Organization Admins (no loyalty data) |
@@ -39,6 +40,7 @@ Add `--json` to any command for machine-readable output; exit codes are stable (
 ## Security
 
 - Keys live in the keychain; `ino` never prints them.
+- `ino console run` asks for a secret instead of taking it in `--data`, sends it sealed, and writes an answer that holds one to a file only you can read.
 - Live is decided by the engine (`whoami`), not only by the profile name.
 - The connector store catalog is accepted only with Tryino's signature (ECDSA P-256); `ino hub get` prints commands for a connector you run yourself and never runs downloaded code. For a definition package it downloads the one file the signed catalog names and writes it only if its size, SHA-256, id, version and kind match (`--as-own local_<name>` makes it your own package).
 - Report a vulnerability privately: Security → Report a vulnerability on this repository.

@@ -267,6 +267,11 @@ public static class InoLogin
     {
         var (claim, bare) = (Text(s.Claims, "ino_env"), path.Split('?')[0]);
         if (method == HttpMethod.Get || claim == "test" || bare.EndsWith("/preview", StringComparison.Ordinal) || bare == "connector-packages/check") return;
+        ConfirmLive(ctx, target);
+    }
+
+    static void ConfirmLive(CliContext ctx, Target target)
+    {
         var firm = target.Tenant;
         if (ctx.LiveFirm is null && ctx.InputIsTerminal)
         {
@@ -284,6 +289,61 @@ public static class InoLogin
         var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
         ConfirmLive(ctx, s, target, HttpMethod.Post, path);
         return await ManageAsync(ctx, target, s.AccessToken, HttpMethod.Post, path, ct, raw: raw);
+    }
+
+    /// <summary>`ino login --full`: the environment says (its public sign-in metadata) whether it is test or live and whether it has the Console's operations.</summary>
+    public static async Task<string> FullScopesAsync(CliContext ctx, Target target, CancellationToken ct)
+    {
+        using var http = Http(ctx);
+        using var res = await http.GetAsync(new Uri(target.Issuer, $"/t/{target.Tenant}/.well-known/oauth-protected-resource"), ct);
+        HashSet<string> offered = [];
+        try { if (res.IsSuccessStatusCode && JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["scopes_supported"] is JsonArray a) offered = [.. a.Select(x => x!.ToString())]; }
+        catch (JsonException) { }
+        if (offered.Count == 0) throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", "This address did not say what a sign-in may ask for. Check the address, or use --scopes.");
+        var test = offered.Contains("integration:write");
+        return "offline_access docs:read integration:read " + (test ? "integration:write" : "integration:write:live") + " connector:install loyalty:read members:read drafts:write campaigns:approve campaigns:manage"
+            + (offered.Contains("console:read") ? " segments:manage console:read console:write" : "");
+    }
+
+    /// <summary>
+    /// One of Ino Console's operations (…/manage/v1/console[/&lt;operation&gt;]): the answer as it came (JSON, a CSV, a picture). A refusal is an error
+    /// with the engine's sentence, and the rest of its answer (the field, the confirmations it asks for) as the hint.
+    /// </summary>
+    public static async Task<(int Status, string Type, byte[] Bytes)> ConsoleAsync(CliContext ctx, string profile, Target target, HttpMethod method, string path, JsonObject? envelope,
+        string? idempotencyKey, bool change, CancellationToken ct)
+    {
+        _ = target.Tenant;
+        var s = await RefreshAsync(ctx, profile, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+        if (change && Text(s.Claims, "ino_env") != "test") ConfirmLive(ctx, target);
+        using var http = Http(ctx);
+        http.Timeout = TimeSpan.FromMinutes(3);   // an export or the pre-publish check may take a while
+        using var req = new HttpRequestMessage(method, new Uri(target.Issuer, target.ApiPath("console" + path)));
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", s.AccessToken);
+        if (idempotencyKey is not null) req.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+        if (envelope is not null) req.Content = new StringContent(envelope.ToJsonString(), Encoding.UTF8, "application/json");
+        using var res = await http.SendAsync(req, ct);
+        var bytes = await res.Content.ReadAsByteArrayAsync(ct);
+        var status = (int)res.StatusCode;
+        if (res.IsSuccessStatusCode) return (status, res.Content.Headers.ContentType?.MediaType ?? "", bytes);
+        JsonNode? json = null;
+        try { json = JsonNode.Parse(bytes); } catch (JsonException) { }
+        var error = Text(json, "error");
+        if (json is null && status == 404)
+            throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", "This environment does not have Ino Console's operations (the engine is older, or Ino Console is off).");
+        var message = Text(json, "error_description") ?? Text(json, "message") ?? (error, status) switch
+        {
+            ("forbidden", _) => "Your role in this environment does not allow this.",
+            (_, 429) => "Too many calls; wait a minute.",
+            (_, >= 500) => "Ino could not do this now; try again in a minute.",
+            _ => $"Ino refused this: {error ?? status.ToString()}.",
+        };
+        string? hint = null;
+        if (json is JsonObject o)
+        {
+            o.Remove("error"); o.Remove("error_description");
+            if (o.Count > 0) hint = o.ToJsonString() is { Length: > 2000 } l ? l[..2000] : o.ToJsonString();
+        }
+        throw new CliException(status is 401 or 403 ? ExitCodes.Auth : status >= 500 ? ExitCodes.Network : ExitCodes.FromStatus(status), error?.ToUpperInvariant() ?? (status >= 500 ? "UNAVAILABLE" : "REFUSED"), message, hint);
     }
 
     /// <summary>
