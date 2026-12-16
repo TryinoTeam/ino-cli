@@ -147,7 +147,7 @@ public class CampaignApprovalCommandTests
         using var hh = h;
         f.ViewText = """
             {"data":{"currency":"TRY","totals":true,"campaigns":[{"code":"WEEKEND-2X","name":"Hafta\u001b[31m Sonu","status":"ACTIVE","approval":"APPROVED","live":true,
-              "start":"2026-12-16T00:00:00+03:00","end":null,"sales":1250.5,"points":40}]}}
+              "start":"2026-12-16T12:00:00+03:00","end":null,"sales":1250.5,"points":40}]}}
             """;
         var (code, output, err) = await h.Run("--profile", "dev", "campaigns", "list");
         Assert.True(code == ExitCodes.Ok, err);

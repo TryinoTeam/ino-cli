@@ -1985,7 +1985,7 @@ public static class Commands
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
             var r = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Get, "campaigns", null, null, ct);
             var rows = (r?["campaigns"] as JsonArray ?? []).OfType<JsonObject>().ToList();
-            string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
+            string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
             Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? "No campaigns yet." : string.Join("\n", rows.Select(c =>
                 $"{Safe(c["code"])}  {Safe(c["name"])}: {(c["live"]?.GetValue<bool>() == true ? "RUNNING" : Safe(c["status"]))}, approval {Safe(c["approval"])}, {Day(c["start"])} to {Day(c["end"])}"
                 + (c["sales"] is null ? "" : $", {Safe(c["sales"])} {Safe(r?["currency"])} sales, {Safe(c["points"])} points"))));
@@ -2859,7 +2859,8 @@ public static class Commands
         Bind(version, pr => { Write(ctx, pr.GetValue(json), new JsonObject { ["version"] = Version }, Version); return Task.CompletedTask; });
         root.Subcommands.Add(version);
 
-        var parse = root.Parse(args);
+        // "@file" is our own way to name a body's file (ParseBody); the parser's response files would read the file as arguments instead.
+        var parse = root.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
         if (parse.Errors.Count > 0)
         {
             WriteError(ctx, args.Contains("--json"), "USAGE", string.Join("; ", parse.Errors.Select(e => e.Message)), "See `ino --help`.");

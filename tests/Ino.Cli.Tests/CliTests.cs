@@ -146,6 +146,27 @@ public class CallTests
     }
 
     [Fact]
+    public async Task A_body_file_is_read_as_a_body_not_as_arguments()
+    {
+        using var h = new Harness();
+        await h.AddProfile();
+        var file = Path.GetTempFileName();
+        try
+        {
+            // Spaces and line breaks, as a person or a JSON library writes it.
+            File.WriteAllText(file, "{ \"customerCode\": \"C 1\",\n  \"izlemeNo\": \"A 1\" }");
+            foreach (var args in new[] { new[] { "--data", "@" + file }, ["--data=@" + file] })
+            {
+                var (code, _, err) = await h.Run(["api", "call", "customer.get360", .. args]);
+                Assert.True(code == 0, err);
+            }
+            Assert.Equal(2, h.Http.Seen.Count);
+            Assert.All(h.Http.Seen, s => Assert.Contains("C 1", Encoding.UTF8.GetString(s.Item2)));
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
     public async Task Redirect_is_not_followed()
     {
         using var h = new Harness();
