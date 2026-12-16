@@ -1184,7 +1184,7 @@ public static class Commands
             var powerApps = plan.Changes.Where(InPowerApps).ToList();
             if (powerApps.Count > 0)
             {
-                sb.AppendLine("Change in Power Apps → Ino Loyalty → Program Settings (`ino apply` does not write these):");
+                sb.AppendLine($"Change in {Safe(SetupPlan.ManagedIn(target))} → Program settings (`ino apply` does not write these):");
                 foreach (var c in powerApps) sb.AppendLine(Line(c));
             }
             if (plan.Problems.Count > 0)
@@ -1199,10 +1199,10 @@ public static class Commands
             }
             sb.AppendLine("Summary:");      // apart from the change lines above (E2E TR finding 6)
             foreach (var (section, state) in plan.Sections)
-                sb.AppendLine($"  {Safe(section)}: {Safe(state)}" + (section == "program" && powerApps.Count > 0 ? $" ({powerApps.Count} of them in Power Apps)" : ""));
+                sb.AppendLine($"  {Safe(section)}: {Safe(state)}" + (section == "program" && powerApps.Count > 0 ? $" ({powerApps.Count} of them in {Safe(SetupPlan.ManagedIn(target))})" : ""));
             foreach (var w in plan.Warnings) sb.AppendLine("! " + Safe(w));
             var toApply = plan.Changes.Count - powerApps.Count;
-            sb.Append(plan.Changes.Count == 0 ? "No changes." : $"{toApply} change(s) to apply{(powerApps.Count > 0 ? $", {powerApps.Count} to make in Power Apps" : "")}. Nothing was changed.");
+            sb.Append(plan.Changes.Count == 0 ? "No changes." : $"{toApply} change(s) to apply{(powerApps.Count > 0 ? $", {powerApps.Count} to make in {Safe(SetupPlan.ManagedIn(target))}" : "")}. Nothing was changed.");
             Write(ctx, pr.GetValue(json), new JsonObject
             {
                 ["source"] = plan.Source, ["target"] = plan.Target, ["problems"] = new JsonArray(plan.Problems.Select(p => (JsonNode)JsonValue.Create(p)!).ToArray()),
@@ -1253,10 +1253,11 @@ public static class Commands
             var (webhookOps, webhookElsewhere) = SetupPlan.WebhookChanges(plan);
             var later = plan.Changes.Where(c => c.Section is not ("program" or "tiers" or "benefits" or "channels" or "webhooks")).Select(c => c.Section).Distinct().ToList();
             var notes = new List<string>();
-            if (later.Count > 0) notes.Add($"Not applied yet ({string.Join(", ", later)}): later versions of `ino apply` add them; change them in Power Apps for now.");
-            if (program?.Elsewhere is { Count: > 0 } other) notes.Add($"Change these program settings in Power Apps: {string.Join(", ", other)}.");
+            if (later.Count > 0) notes.Add($"Not applied yet ({string.Join(", ", later)}): later versions of `ino apply` add them; change them in {SetupPlan.ManagedIn(target)} for now.");
+            if (program?.Elsewhere is { Count: > 0 } other) notes.Add($"Change these program settings in {SetupPlan.ManagedIn(target)}: {string.Join(", ", other)}.");
             notes.AddRange(tierElsewhere.Concat(channelElsewhere).Concat(webhookElsewhere).Select(e => "Not applied: " + e));
-            var programCount = program?.Values.Count ?? 0;
+            var switchCount = program?.Switches.Count ?? 0;
+            var programCount = (program?.Values.Count ?? 0) + switchCount;
             // P1.4c: new endpoints need their URL (never in the folder) and somewhere to keep their signing secret, before anything is written.
             var adds = webhookOps.Where(o => o["op"]!.ToString() == "add").ToList();
             if (adds.Count > 0)
@@ -1294,10 +1295,10 @@ public static class Commands
             if (!pr.GetValue(json))
             {
                 ctx.Out.WriteLine($"Apply to {Safe(target["tenant"])} ({Safe(target["environment"])}):");
-                foreach (var c in plan.Changes.Where(c => c.Section == "program" && program?.Values.ContainsKey(c.Field!) == true))
+                foreach (var c in plan.Changes.Where(c => c.Section == "program" && (program?.Values.ContainsKey(c.Field!) == true || program?.Switches.ContainsKey(c.Field!) == true)))
                     ctx.Out.WriteLine($"  ~ {Safe(c.Field)}{(SetupFolder.Label(c.Field) is { } l ? $" ({l})" : "")}: {c.From} → {c.To}");
                 if (program?.Elsewhere is { Count: > 0 } notHere)      // said before the question, not only after a successful apply (E2E TR finding 10)
-                    ctx.Out.WriteLine($"! Not written by `ino apply`; change in Power Apps → Program Settings: {string.Join(", ", notHere)}.");
+                    ctx.Out.WriteLine($"! Not written by `ino apply`; change in {Safe(SetupPlan.ManagedIn(target))} → Program settings: {string.Join(", ", notHere)}.");
                 foreach (var op in tierOps)
                     if (op.Op == "change")
                         foreach (var f in op.Values.Select(kv => kv.Key))
@@ -1330,6 +1331,15 @@ public static class Commands
                 ["ops"] = new JsonArray(tierOps.Select(o => (JsonNode)new JsonObject
                     { ["kind"] = o.Kind, ["op"] = o.Op, ["key"] = o.Key, ["expected"] = o.Expected.DeepClone(), ["values"] = o.Values.DeepClone() }).ToArray()),
             };
+            bool? hasMembers = target["hasMembers"] is JsonValue hm && hm.TryGetValue<bool>(out var some) ? some : null;      // null: an older engine
+            // The tier switches decide who is in which tier: said and agreed before anything is written, not after the program and tiers are.
+            if (program?.MovesMembers == true && hasMembers == true && !pr.GetValue(applyImpact))
+            {
+                Write(ctx, pr.GetValue(json), new JsonObject { ["applied"] = 0, ["needs"] = "allowMemberImpact" },
+                    "Nothing was changed. This firm has members, and the tier switches (tiersenabled, tierentrymode) decide who is in which tier and who gets the tiers' entry vouchers: run again with --allow-member-impact to apply them.");
+                exit = ExitCodes.Business;
+                return;
+            }
             // P1.4b-2: what the tier steps do to members, from the engine's own evaluation (nothing is written). Asked before the question.
             JsonObject? impact = null;
             // K2.1c1: a firm on Ino storage takes channels and webhooks now; its program and tier changes are noted once and skipped.
@@ -1350,7 +1360,8 @@ public static class Commands
                     if (!pr.GetValue(json)) ctx.Out.Write(ImpactText(impact["impact"] as JsonObject));
                     // E2E TR finding 13: a preview in which nobody moves and no voucher goes out needs no extra flag. The engine still binds the
                     // apply to this preview's hash, so a firm that changed since is refused and previewed again.
-                    if (!pr.GetValue(applyImpact) && !NoEffect(impact["impact"] as JsonObject))
+                    // A firm without members has nobody to move, also while its tier engine is off (a first setup).
+                    if (!pr.GetValue(applyImpact) && hasMembers != false && !NoEffect(impact["impact"] as JsonObject))
                     {
                         Write(ctx, pr.GetValue(json), new JsonObject { ["applied"] = 0, ["preview"] = impact.DeepClone() },
                             (impact["impact"]?["engineOn"] is JsonValue eo && eo.TryGetValue<bool>(out var engineOn) && !engineOn
@@ -1365,7 +1376,7 @@ public static class Commands
             {
                 // The person approves this summary by typing the live firm's code (--yes does not skip it; --confirm is the same answer given up front).
                 var code = target["tenant"]?.ToString() ?? "";
-                if (webhookOps.Any(o => o["op"]!.ToString() == "add")) ctx.Out.WriteLine("New webhook endpoints start paused on a live firm: resume each in Power Apps → Developers after checking its receiver.");
+                if (webhookOps.Any(o => o["op"]!.ToString() == "add")) ctx.Out.WriteLine($"New webhook endpoints start paused on a live firm: resume each in {Safe(SetupPlan.ManagedIn(target))} → Developers after checking its receiver.");
                 var typed = pr.GetValue(promoteConfirm);
                 if (typed is null)
                 {
@@ -1389,9 +1400,10 @@ public static class Commands
             var applied = 0;
             string? failed = null;
             JsonObject? tierResult = null;
-            if (programCount > 0)
+            async Task ProgramPart(JsonObject expected, JsonObject values)
             {
-                var body = new JsonObject { ["section"] = "program", ["planHash"] = program!.PlanHash, ["expected"] = program.Expected, ["values"] = program.Values };
+                var body = new JsonObject { ["section"] = "program", ["planHash"] = program!.PlanHash, ["expected"] = expected, ["values"] = values };
+                if (pr.GetValue(applyImpact)) body["allowMemberImpact"] = true;
                 Mark(body);
                 JsonObject? result = null;
                 try
@@ -1401,8 +1413,9 @@ public static class Commands
                 }
                 catch (CliException e) when (InoLater(e)) { }
                 applied += result?["applied"]?.GetValue<int>() ?? 0;
-                foreach (var n in (result?["notes"] as JsonArray ?? [])) notes.Add(n?.ToString() ?? "");
+                foreach (var n in (result?["notes"] as JsonArray ?? [])) if (n?.ToString() is { Length: > 0 } text && !notes.Contains(text)) notes.Add(text);
             }
+            if (program?.Values.Count > 0) await ProgramPart(program.Expected, program.Values);
             if (tierOps.Count > 0 && !inoLater)
             {
                 var body = TierBody();
@@ -1431,6 +1444,11 @@ public static class Commands
                     exit = ExitCodes.Conflict;
                 }
             }
+            // The tier switches last: "start in the lowest tier" needs the tiers above, and nobody moves while they are being written.
+            if (switchCount > 0 && failed is null && !inoLater)
+                try { await ProgramPart(program!.SwitchesExpected, program.Switches); }
+                catch (CliException e) when (applied > 0)
+                { throw new CliException(e.ExitCode, e.Code, $"{applied} change(s) applied before. Tier switches: {e.Message}", e.Hint); }
             // P1.4c: channel settings, then webhooks (each step one audited console action; the first refusal stops).
             var secretLines = new List<string>();
             var engineResults = new JsonArray();
@@ -1512,7 +1530,7 @@ public static class Commands
                 ["done"] = tierResult?["done"]?.DeepClone(), ["remaining"] = tierResult?["remaining"]?.DeepClone(), ["engine"] = engineResults,
                 ["notes"] = new JsonArray(notes.Select(n => (JsonNode)n).ToArray()),
             },
-                $"Applied {applied} change(s){(promote ? $" to the LIVE firm {Safe(target["tenant"])}" : "")}, written as you (Power Apps → Developers → audit log)." + string.Concat(notes.Select(n => "\n! " + Safe(n))));
+                $"Applied {applied} change(s){(promote ? $" to the LIVE firm {Safe(target["tenant"])}" : "")}, written as you ({SetupPlan.ManagedIn(target)} → Developers → audit log)." + string.Concat(notes.Select(n => "\n! " + Safe(n))));
         }
         Bind(applyCmd, pr => ApplyRun(pr, false));
         root.Subcommands.Add(applyCmd);

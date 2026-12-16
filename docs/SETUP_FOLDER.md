@@ -7,6 +7,10 @@ makes it. This document explains every field. Empty means "not set" (the engine'
 in capitals. Percentages are 0–100. Amounts are in the program's currency (`currencycode`). `ino.yaml` says which firm the folder was
 written from, which sections it manages, and the catalogue codes the files refer to; `ino plan` reads it and you rarely change it.
 
+A firm that works in Ino Console is set up with `ino apply` alone, also from nothing: it creates and publishes the program, writes the tiers, then
+switches them on (CLI 0.16 or later). Only the translations stay in the Console. In a Power Apps firm the currency, returns, tier switches, links
+and status are changed in Power Apps; `ino plan` lists them apart.
+
 ## Program settings (program/program.yaml)
 
 Points and money:
@@ -53,10 +57,10 @@ Campaigns and publishing:
 | Field | Meaning | Values |
 |---|---|---|
 | `conflictmode` | Campaigns that cannot be combined: the best one for the member, or the highest priority. | BEST_OFFER, PRIORITY |
-| `programstatus` | Campaigns can be created in the Campaign Wizard only after the program is published. | DRAFT, PUBLISHED |
+| `programstatus` | Campaigns can be created only after the program is published. PUBLISHED publishes it on apply or promote: from then on the currency is fixed and it cannot become a draft again. Without it a new program starts as a draft. | DRAFT, PUBLISHED |
 | `programdescription`, `programurl`, `programtermsurl` | Shown to members. | text, https addresses |
 
-Returns (see "Return policy" in Power Apps for the full meaning):
+Returns (see "Return policy" in the Console or Power Apps for the full meaning):
 
 | Field | Meaning | Values |
 |---|---|---|
@@ -66,7 +70,7 @@ Returns (see "Return policy" in Power Apps for the full meaning):
 | `returnvoucherreasons` | Return reasons that give back a voucher used as payment (comma-separated codes). | e.g. DEFECTIVE,WRONG_ITEM |
 | `returndefaultbehavior` | Campaigns without their own return rule. | REEVALUATE, KEEP, PRORATE |
 
-Tiers (the tiers themselves are in `tiers.yaml`):
+Tiers (the tiers themselves are in `tiers.yaml`). On a firm with members a change of `tiersenabled` or `tierentrymode` needs `--allow-member-impact`:
 
 | Field | Meaning | Values |
 |---|---|---|
@@ -75,7 +79,7 @@ Tiers (the tiers themselves are in `tiers.yaml`):
 | `tiergracedays` | Days a member keeps a tier after no longer meeting its rule. | 0–3650 |
 
 SMS and Apple Wallet: `sms…` and `wallet…`/`applewallet…` fields. The provider credentials are never in the files; fields listed under
-`needsTargetCredentials` must be set in Power Apps in each firm.
+`needsTargetCredentials` must be set in the Console or Power Apps in each firm.
 
 ## Tiers (program/tiers.yaml)
 
@@ -103,7 +107,7 @@ Removing a tier or benefit that members hold needs `--allow-member-impact`; `ino
 Per channel code: `backdateDays` (backdated sales: how many days back a sale may be dated, e.g. 7 for store tills that send late),
 `walletPercent` and `walletCap` (share and limit of an order that wallet balance may pay). The file lists only channels the firm already has.
 
-A channel comes with a connector (Power Apps → Integrations → Connectors) or with its first API key. On a test firm the sample channels
+A channel comes with a connector (Ino Console → Connectors, or Power Apps → Integrations → Connectors) or with its first API key. On a test firm the sample channels
 EXAMPLE_POS (a till system) and MODERN_ECOM (a web shop) open with their first key, for trying the API and `ino test run`:
 `ino keys create --channel EXAMPLE_POS --name "Test till" --scopes customer.create,customer.get360,transaction.create,campaign.inquiry,events --save-profile tr-pos`
 (`events` lets `ino listen` forward webhook events to your machine). Run `ino init`

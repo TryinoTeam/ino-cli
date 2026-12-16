@@ -216,6 +216,11 @@ Find the member by one of `customerCode`, `mobilePhone`, `cardNumber` or `email`
 existed gets none. The program decides when (`welcomebonusrelease`): on joining, after the first purchase, or some days later; until then the
 points are not in the balance and no event is sent.
 
+**Marketing consent (since 2026-12-16, till and web shop channels).** `customer.create` and `.confirm` take two optional fields, `emailConsent` and
+`smsConsent` (`true` / `false`): what the member answered when you asked them. Leave a field out when you did not ask; nothing is recorded then. A
+connected marketing tool such as Klaviyo gets a member's e-mail or phone only after that consent is `true`. When `customer.create` finds a member who
+was already registered, the decision they have is kept; a new decision is recorded with `customerId` in the request, or at `.confirm` after the SMS code.
+
 **Existing members (since 2026-11-19).** If the phone or email already belongs to a member, the channel does not get that
 member directly. When SMS verification is required for registration, the code goes to the phone **on the membership** (not the phone you sent):
 the response has `alreadyExisted: true`, `needsVerification: true`, `maskedPhone` of that number and no `customerId`;
@@ -459,7 +464,7 @@ Calling it again with the same member and code returns the same result. Only mem
 ## 13c · Member panel on your own site (`member.session.create`, `<ino-loyalty>`)
 A ready-made rewards panel for any site: balance, tier and progress, coupons, offers, recent activity, the invitation link and games. It is one script and one element; it draws inside a shadow root, so your styles and the panel's do not touch each other. English and Turkish.
 
-**1. Turn it on.** The member API is off until the installation sets `Member:Enabled=true` (in Ino Cloud: the tenant setting `Member--Enabled`, with `ops/azure/tenant_settings.py`). Add `member.session.create` to the channel mapping's `allowed_operations`.
+**1. Allow it.** The member API is on; `Member:Enabled=false` (in Ino Cloud: the tenant setting `Member--Enabled`) switches it off. Add `member.session.create` to the channel mapping's `allowed_operations`.
 
 **2. Your server asks for a member token** when it renders a page for a signed-in member (a normal signed channel call):
 

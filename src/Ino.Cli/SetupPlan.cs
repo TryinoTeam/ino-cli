@@ -231,7 +231,18 @@ public static class SetupPlan
     }
 
     /// <summary>What `ino apply` sends for the program: the changed fields it may write, the folder's values, the firm's values the plan saw.</summary>
-    public sealed record ProgramApply(JsonObject Values, JsonObject Expected, IReadOnlyList<string> Elsewhere, string PlanHash);
+    /// <param name="Values">Written first (a firm without a program gets it here).</param>
+    /// <param name="Switches">The tier switches: written last, when the tiers they name exist.</param>
+    public sealed record ProgramApply(JsonObject Values, JsonObject Expected, IReadOnlyList<string> Elsewhere, string PlanHash, JsonObject Switches, JsonObject SwitchesExpected)
+    {
+        /// <summary>Does it decide who is in which tier? Then a firm with members needs --allow-member-impact.</summary>
+        public bool MovesMembers => Switches.ContainsKey("tiersenabled") || Switches.ContainsKey("tierentrymode");
+    }
+
+    static readonly string[] TierSwitches = ["tiersenabled", "tierentrymode", "tiergracedays"];
+
+    /// <summary>Where a person changes what `ino apply` may not: the engine says it (older engines: Power Apps).</summary>
+    public static string ManagedIn(JsonObject target) => target["managedIn"]?.ToString() is { Length: > 0 } where ? where : "Power Apps";
 
     public static ProgramApply? ProgramChanges(string dir, JsonObject target, Result plan)
     {
@@ -242,21 +253,22 @@ public static class SetupPlan
         var folder = doc?.GetValueOrDefault("values") as Dictionary<string, object?> ?? [];
         var types = target["fieldTypes"]?["program"] as JsonObject ?? [];
         var now = target["program"]?["values"] as JsonObject;
-        JsonObject values = [], expected = [];
+        JsonObject values = [], expected = [], switches = [], switchesExpected = [];
         var elsewhere = new List<string>();
         foreach (var c in changes)
         {
             if (!applicable.Contains(c.Field!)) { elsewhere.Add(c.Field!); continue; }
             var type = types[c.Field!]?.ToString() ?? "String";
-            values[c.Field!] = FolderJson(folder.GetValueOrDefault(c.Field!), type, $"program.{c.Field}");
-            expected[c.Field!] = now?[c.Field!]?.DeepClone();
+            var late = TierSwitches.Contains(c.Field!);
+            (late ? switches : values)[c.Field!] = FolderJson(folder.GetValueOrDefault(c.Field!), type, $"program.{c.Field}");
+            (late ? switchesExpected : expected)[c.Field!] = now?[c.Field!]?.DeepClone();
         }
         // The engine's expiry rules depend on the mode: the mode the plan saw goes along with any field it governs (review P1.4a K4).
         if (values.Select(kv => kv.Key).Any(k => k is "defaultpointvaliddays" or "expiryyearendmonths" or "expirynotifyenabled" or "expirynotifydays") && !expected.ContainsKey("expirymode"))
             expected["expirymode"] = now?["expirymode"]?.DeepClone();
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
             string.Join("\n", changes.Select(c => $"{c.Field}|{c.From}|{c.To}")))))[..16];
-        return new ProgramApply(values, expected, elsewhere, hash);
+        return new ProgramApply(values, expected, elsewhere, hash, switches, switchesExpected);
     }
 
     /// <summary>P1.4b: one change of an existing tier or benefit as `ino apply` sends it.</summary>
@@ -378,7 +390,7 @@ public static class SetupPlan
             switch (key)
             {
                 case "program":
-                    Program(doc, target["program"] as JsonObject, types["program"] as JsonObject ?? [], r, includeEnvironment);
+                    Program(doc, target["program"] as JsonObject, types["program"] as JsonObject ?? [], r, includeEnvironment, Here(doc, target, r.SameFirm));
                     if (doc.GetValueOrDefault("values") is Dictionary<string, object?> pv)
                     {
                         // Only what `ino apply` would send: changed fields it writes (an untouched or Power Apps-only field never blocks it).
@@ -433,13 +445,26 @@ public static class SetupPlan
         return "s:" + string.Join(";", entries);
     }
 
-    static void Program(Dictionary<string, object?> doc, JsonObject? target, JsonObject types, Result r, bool includeEnvironment)
+    /// <summary>
+    /// The environment's own fields that are still this plan's to change: on the folder's own firm every one the engine writes (a page address), and
+    /// anywhere publishing the program (PUBLISHED in the folder, a draft or no program in the firm). Never back to a draft.
+    /// </summary>
+    static HashSet<string> Here(Dictionary<string, object?> doc, JsonObject target, bool sameFirm)
+    {
+        var writes = (target["applicable"]?["program"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").Where(EnvironmentFields.Contains).ToHashSet(StringComparer.Ordinal);
+        var publishes = (doc.GetValueOrDefault("values") as Dictionary<string, object?>)?.GetValueOrDefault("programstatus") is Scalar { Text: "PUBLISHED" };
+        if (!sameFirm) writes.RemoveWhere(f => f != "programstatus");
+        if (!publishes) writes.Remove("programstatus");
+        return writes;
+    }
+
+    static void Program(Dictionary<string, object?> doc, JsonObject? target, JsonObject types, Result r, bool includeEnvironment, HashSet<string> here)
     {
         if (doc.GetValueOrDefault("values") is not Dictionary<string, object?> values) { r.Warnings.Add("program.yaml has no values."); return; }
         var targetValues = target?["values"] as JsonObject;
         if (targetValues is null) r.Warnings.Add("The firm has no active program settings row: every value in the folder would be set.");
         var missing = (target?["notExported"] as JsonArray ?? []).Select(n => n?.ToString() ?? "").ToHashSet(StringComparer.Ordinal);
-        Fields("program", "", values, targetValues, types, r, environment: f => !includeEnvironment && EnvironmentFields.Contains(f), notInTarget: missing);
+        Fields("program", "", values, targetValues, types, r, environment: f => !includeEnvironment && EnvironmentFields.Contains(f) && !here.Contains(f), notInTarget: missing);
         // E2E TR welcome re-test: a field newer than the folder is left as the firm has it; say so, or a setting looks managed when it is not.
         if (targetValues is not null)
         {

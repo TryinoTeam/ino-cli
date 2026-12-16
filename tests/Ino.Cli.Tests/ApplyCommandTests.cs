@@ -360,6 +360,112 @@ public class ApplyCommandTests
         Assert.Single(posts);
     }
 
+    /// <summary>A firm without a program: one `ino apply` creates and publishes the program, adds the tier, then switches tiers on.</summary>
+    [Fact]
+    public async Task One_apply_creates_publishes_adds_tiers_and_switches_them_on_in_that_order()
+    {
+        using var h = new Harness();
+        var export = JsonNode.Parse(StepsExport)!.AsObject();
+        export["sections"]!["program"] = new JsonObject { ["exported"] = true };
+        export["program"] = new JsonObject { ["values"] = null, ["notExported"] = new JsonArray() };
+        export["tiers"] = new JsonObject { ["tiers"] = new JsonArray(), ["benefits"] = new JsonArray() };
+        export["inactiveTierCodes"] = new JsonArray();
+        export["inactiveBenefits"] = new JsonArray();
+        export["fieldTypes"]!["program"] = JsonNode.Parse("""{"name":"String","currencycode":"String","programurl":"String","programstatus":"Picklist","tiersenabled":"Boolean","tierentrymode":"Picklist"}""");
+        export["applicable"]!["program"] = new JsonArray("name", "currencycode", "programurl", "programstatus", "tiersenabled", "tierentrymode");
+        export["managedIn"] = "Ino Console";
+        export["hasMembers"] = true;
+        var posts = new List<JsonNode>();
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = "test", name = "Dana Whitfield", scope = "offline_access integration:read integration:write", exp = 1900000000 })}}","refresh_token":"rt-1"}""");
+            if (path == "/t/tabc1234/manage/v1/config") return RouteHandler.Json(new JsonObject { ["data"] = export.DeepClone() }.ToJsonString());
+            if (path == "/t/tabc1234/manage/v1/config/apply/preview") return RouteHandler.Json("""{"data":{"impactful":true,"impactHash":"h","impact":{"engineOn":false,"movements":[],"grants":[],"locked":[]}}}""");
+            if (path == "/t/tabc1234/manage/v1/config/apply")
+            {
+                var b = JsonNode.Parse(Encoding.UTF8.GetString(body))!;
+                posts.Add(b);
+                return RouteHandler.Json(new JsonObject { ["data"] = new JsonObject { ["applied"] = (b["values"] as JsonObject)?.Count ?? 1, ["failedAt"] = null } }.ToJsonString());
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+        var dir = Path.Combine(h.Dir, "setup");
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "init", dir)).Code);
+        File.WriteAllText(Path.Combine(dir, "program/program.yaml"), """
+            values:
+              name: Harbor Kulüp
+              currencycode: TRY
+              programurl: https://example.com/kulup
+              programstatus: PUBLISHED
+              tiersenabled: true
+              tierentrymode: LOWEST_TIER
+            """);
+        File.WriteAllText(Path.Combine(dir, "program/tiers.yaml"), """
+            tiers:
+              - tiercode: BRONZ
+                name: Bronz
+                rank: 1
+            benefits: []
+            """);
+
+        var (_, plan, _) = await h.Run("--profile", "dev", "plan", dir);
+        Assert.Contains("programstatus", plan);
+        Assert.DoesNotContain("Power Apps", plan);
+        Assert.DoesNotContain("to make in", plan);
+
+        // The firm has members: the switches are agreed before anything is written.
+        var (stop, stopOut, _) = await h.Run("--profile", "dev", "apply", dir, "--yes");
+        Assert.Equal(ExitCodes.Business, stop);
+        Assert.Contains("--allow-member-impact", stopOut);
+        Assert.Empty(posts);
+
+        var (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes", "--allow-member-impact");
+        Assert.True(code == ExitCodes.Ok, err + output);
+        Assert.Equal(["program", "tiers", "program"], posts.Select(p => p["section"]!.ToString()));
+        Assert.Equal(["currencycode", "name", "programstatus", "programurl"], posts[0]["values"]!.AsObject().Select(kv => kv.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(["tierentrymode", "tiersenabled"], posts[2]["values"]!.AsObject().Select(kv => kv.Key).Order(StringComparer.Ordinal));
+        Assert.True(posts[2]["allowMemberImpact"]!.GetValue<bool>());
+        Assert.Contains("Applied 7 change(s)", output);
+        Assert.Contains("Ino Console → Developers", output);
+
+        // A firm without members: nobody to move, so a first setup needs no flag at all.
+        export["hasMembers"] = false;
+        posts.Clear();
+        (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
+        Assert.True(code == ExitCodes.Ok, err + output);
+        Assert.Equal(["program", "tiers", "program"], posts.Select(p => p["section"]!.ToString()));
+    }
+
+    [Fact]      // a published firm is never taken back to a draft by a folder that says DRAFT
+    public void A_draft_in_the_folder_does_not_unpublish_the_firm()
+    {
+        var target = JsonNode.Parse(Export)!.AsObject();
+        target["program"]!["values"]!["programstatus"] = "PUBLISHED";
+        target["fieldTypes"]!["program"]!["programstatus"] = "Picklist";
+        target["applicable"]!["program"]!.AsArray().Add("programstatus");
+        var dir = Directory.CreateTempSubdirectory("ino-draft").FullName;
+        try
+        {
+            SetupFolder.Write(dir, target, force: true);
+            var file = Path.Combine(dir, "program/program.yaml");
+            File.WriteAllText(file, File.ReadAllText(file).Replace("PUBLISHED", "DRAFT"));
+            var plan = SetupPlan.Build(dir, target, otherFirm: false, includeEnvironment: false);
+            Assert.Empty(plan.Changes);
+            Assert.Equal("programstatus", Assert.Single(plan.ByEnvironment).Field);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Fact]      // K2.1c1: a firm on Ino storage refuses program changes for now; apply says so once and does not fail
     public async Task Apply_notes_program_changes_that_wait_for_ino_storage_and_exits_cleanly()
     {

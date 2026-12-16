@@ -241,8 +241,8 @@ public class PlanCommandTests
         Assert.Contains("program: 3 change(s) (1 of them in Power Apps)", output);
         Assert.Contains("✗ program.roundingmode: 'HALFUP' is not an option. Options: BANKERS, HALF_UP, UP, DOWN.", output);
         Assert.Contains("✗ program.defaultpointvaliddays needs expirymode: DAYS_AFTER_EARN (it is empty: points never expire).", output);
-        Assert.Contains("Change in Power Apps → Ino Loyalty → Program Settings", output);
-        Assert.Matches(@"Program Settings[^\n]*\n  ~ currencycode", output);
+        Assert.Contains("Change in Power Apps → Program settings", output);
+        Assert.Matches(@"Program settings[^\n]*\n  ~ currencycode", output);
 
         (code, output, err) = await h.Run("--profile", "dev", "apply", dir, "--yes");
         Assert.Equal(ExitCodes.Usage, code);

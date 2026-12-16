@@ -30,7 +30,8 @@ Use the firm's language and currency (the `currencycode` in `program.yaml`) in y
 - `ino apply ino-setup` writes the test firm as the signed-in person (each change is in the Console → Developers → audit log).
   - Tier changes that move members or issue vouchers show a preview first ("12 members: Downgrade → SILVER", "300 vouchers, up to 6,000 face value"). Show the preview to the person; add `--allow-member-impact` only after they agree.
   - Removing a tier or benefit makes it inactive (history stays); a removed tier with members locked in it is refused.
-  - Fields `apply` cannot write are listed as "Not applied": tell the person to change them in the Console.
+  - Fields `apply` cannot write are listed with where to change them: tell the person.
+  - In a firm that works in Ino Console, `ino apply` does all of it: the first program, currency, returns, tier switches (`tiersenabled`, `tierentrymode`, `tiergracedays`) and publishing (`programstatus: PUBLISHED`). Do not send the person to the Console for these. Publishing is final (the currency is fixed, no draft again): say so in the plan summary and publish only when they agree.
 - Run `ino plan ino-setup` again: it should say "No changes."
 
 ## 4. Acceptance scenarios
