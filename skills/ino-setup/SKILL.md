@@ -70,3 +70,4 @@ steps:
 - `ino doctor --go-live` must show nothing blocking. Fix approvers and roles in the Console; the person does that.
 - `ino login` on the **live** profile with `--scopes "offline_access docs:read integration:read integration:write:live"` (the token lasts 15 minutes).
 - `ino promote ino-setup --to <live profile>` shows the plan and the member preview for the live firm, then asks the person to type the live firm's code. API keys and secrets are never copied: create live keys with the person. New webhook endpoints start paused on the live firm; the person resumes each in the Console → Developers after checking its receiver.
+- A campaign that works on the test firm goes to the live firm as a draft with `ino campaigns promote <code> -p <test profile> --to <live profile>`; the person types the live firm's code. Then it is submitted, approved by another person and started there, as in step 5.

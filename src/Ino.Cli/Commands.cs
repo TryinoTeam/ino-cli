@@ -2003,6 +2003,17 @@ public static class Commands
             });
             return cmd;
         }
+        var cpTo = new Option<string>("--to") { Description = "The profile of the firm that gets the draft, usually the live one (signed in with `ino login --full`)", Required = true };
+        var cPromote = new Command("promote", "Take a campaign of this firm (-p, usually test) to another firm as a draft, with its conditions, rewards, days, dates and segments; it is approved and started there") { cCode, cpTo };
+        Bind(cPromote, async pr =>
+        {
+            var (fromName, fromProf, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
+            var (toName, toProf, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(cpTo));
+            var asJson = pr.GetValue(json);
+            var (result, text) = await CampaignPromote.RunAsync(ctx, (fromName, InoLogin.TargetOf(fromProf.BaseUrl)), (toName, InoLogin.TargetOf(toProf.BaseUrl)), pr.GetValue(cCode)!, asJson, ct);
+            Write(ctx, asJson, result, text);
+        });
+        campaignsCmd.Subcommands.Add(cPromote);
         campaignsCmd.Subcommands.Add(Run("start", "resume", "Start an approved campaign, or a paused one again (Campaign Designer, Campaign Approver or Program Admin); it runs on its own days and dates", "started"));
         campaignsCmd.Subcommands.Add(Run("pause", "pause", "Pause a running campaign; its approval stays, `start` runs it again", "paused"));
 
@@ -2558,6 +2569,7 @@ public static class Commands
             Section("fields added", "fieldsAdded"); Section("fields removed", "fieldsRemoved");
             Section("events newly sent", "eventsNewlySent"); Section("events no longer sent", "eventsNoLongerSent");
             Section("settings added", "settingsAdded"); Section("settings dropped", "settingsDropped");
+            Section("newly read from tool", "toolEventsAdded"); Section("no longer read", "toolEventsRemoved");
             if (x?["unsubscribeReadingLost"]?.GetValue<bool>() == true) lines.Add("  NOTE                   the new version no longer reads unsubscribes made in the tool");
             if (x?["unsubscribeReadingAdded"]?.GetValue<bool>() == true) lines.Add("  NOTE                   the new version reads unsubscribes made in the tool");
             lines.Add($"  sends to               {string.Join(", ", Items(d?["hosts"]))}");
