@@ -70,7 +70,7 @@ public sealed class MarketingCompliance(HttpClient http, Uri target, string secr
         var externalId = $"ino-compliance-{run}";
         var email = $"avery.quinlan+ino-{run}@example.com";
         var contact = new { email, phone = (string?)null, firstName = "Avery", lastName = "Quinlan" };
-        var (s5, b5) = await SendAsync("profile.upsert", new { externalId, profileId = (string?)null, contact, properties = new Dictionary<string, object?> { ["Ino Points Balance"] = 120, ["Ino Tier"] = "Gold" }, unset = Array.Empty<string>() }, ct: ct);
+        var (s5, b5) = await SendAsync("profile.upsert", new { externalId, profileId = (string?)null, contact, properties = new Dictionary<string, object?> { ["Ino Points Balance"] = 120, ["Ino VIP Tier Name"] = "Gold" }, unset = Array.Empty<string>() }, ct: ct);
         var profileId = Id(b5);
         var adoption = Adoption(b5);
         Add("M5", "Creates a profile and answers its profileId", Ok(s5) && profileId is not null && adoption.Valid,
@@ -85,7 +85,7 @@ public sealed class MarketingCompliance(HttpClient http, Uri target, string secr
         string? second = null;
         try
         {
-            var (s6, b6) = await SendAsync("profile.upsert", new { externalId, profileId, contact, properties = new Dictionary<string, object?> { ["Ino Points Balance"] = 140 }, unset = new[] { "Ino Tier" } }, ct: ct);
+            var (s6, b6) = await SendAsync("profile.upsert", new { externalId, profileId, contact, properties = new Dictionary<string, object?> { ["Ino Points Balance"] = 140 }, unset = new[] { "Ino VIP Tier Name" } }, ct: ct);
             Add("M6", "Updates the profile by its id and answers the profileId", Ok(s6) && Id(b6) is not null, Ok(s6) ? (Id(b6) is { } id6 ? $"profileId {Trim(id6)}" : "no profileId in the answer") : $"HTTP {Show(s6)}");
 
             // 7: two events of one Ino event (same outboxId, e.g. points redeemed and a purchase) and a repeat; the key is eventId (as the engine computes it).

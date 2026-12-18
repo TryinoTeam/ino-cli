@@ -1678,6 +1678,7 @@ public static class Commands
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
             var dest = new SecretDestinations(pr.GetValue(kSave), pr.GetValue(kEnv), pr.GetValue(kShow), null);
             CheckDestinations(dest, pr.GetValue(kChannel)!, prof, null);
+            var firmEnvironment = await InoLogin.EnvironmentAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), ct);
             var scopes = pr.GetValue(kScopes)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var body = new JsonObject
             {
@@ -1688,7 +1689,7 @@ public static class Commands
             var data = await KeyWrite(name, InoLogin.TargetOf(prof.BaseUrl), "api-keys", body,
                 "Ino did not confirm the key. It may have been issued: check `ino keys list` and revoke a key you did not get in Power Apps.");
             var (apiKey, secret, channelCode) = Issued(data, pr.GetValue(kChannel)!);
-            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
+            var kept = KeepSecret(dest, prof, firmEnvironment, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
             var result = new JsonObject { ["id"] = data?["id"]?.DeepClone(), ["channel"] = channelCode, ["keyPrefix"] = data?["keyPrefix"]?.DeepClone(),
                 ["savedTo"] = new JsonArray(kept.Select(x => (JsonNode)x).ToArray()) };
             if (dest.Show) { result["apiKey"] = apiKey; result["secret"] = secret; }
@@ -1717,10 +1718,11 @@ public static class Commands
             var key = await FindKey(name, target, pr.GetValue(rKey)!, revoking: false);
             var channel = key["channel"]!.GetValue<string>();
             CheckDestinations(dest, channel, prof, key["keyPrefix"]!.GetValue<string>());
+            var firmEnvironment = await InoLogin.EnvironmentAsync(ctx, name, target, ct);
             var data = await KeyWrite(name, target, $"api-keys/{key["id"]}/rotate", new JsonObject { ["overlapHours"] = pr.GetValue(rOverlap) },
                 "Ino did not confirm the rotation. A new key may have been issued: check `ino keys list`.");
             var (apiKey, secret, channelCode) = Issued(data, channel);
-            var kept = KeepSecret(dest, prof, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
+            var kept = KeepSecret(dest, prof, firmEnvironment, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
             var until = data?["previousValidUntil"]?.GetValue<DateTimeOffset?>();
             var result = new JsonObject { ["id"] = data?["id"]?.DeepClone(), ["channel"] = channelCode, ["keyPrefix"] = data?["keyPrefix"]?.DeepClone(),
                 ["previousKeyPrefix"] = key["keyPrefix"]?.DeepClone(), ["previousValidUntil"] = until?.ToString("O"), ["savedTo"] = new JsonArray(kept.Select(x => (JsonNode)x).ToArray()) };
@@ -1806,7 +1808,7 @@ public static class Commands
             }
         }
 
-        List<string> KeepSecret(SecretDestinations d, Profile prof, string channelCode, string apiKey, string secret, string? keyPrefix = null)
+        List<string> KeepSecret(SecretDestinations d, Profile prof, string firmEnvironment, string channelCode, string apiKey, string secret, string? keyPrefix = null)
         {
             var kept = new List<string>();
             var failed = new List<string>();
@@ -1816,7 +1818,7 @@ public static class Commands
             if (d.Save is not null)
                 try
                 {
-                    ctx.Profiles.Add(d.Save, prof.BaseUrl, channelCode, "test", apiKey, secret, makeDefault: false, keyHint: keyPrefix);
+                    ctx.Profiles.Add(d.Save, prof.BaseUrl, channelCode, firmEnvironment, apiKey, secret, makeDefault: false, keyHint: keyPrefix);
                     // E2E TR K9: the default changes only from a sign-in-only profile, and it is said.
                     var became = ctx.Profiles.PreferAsDefault(d.Save);
                     kept.Add($"profile {d.Save} (keychain)" + (became ? $"; it is now the default profile (`ino profile use <name>` to change)" : ""));
@@ -1827,7 +1829,7 @@ public static class Commands
                 {
                     var opts = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
                     if (!OperatingSystem.IsWindows()) opts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                    using (var fs = new FileStream(d.EnvFile, opts)) using (var f = new StreamWriter(fs, new System.Text.UTF8Encoding(false))) f.Write($"INO_BASE_URL={prof.BaseUrl}\nINO_CHANNEL={channelCode}\nINO_ENVIRONMENT=test\nINO_API_KEY={apiKey}\nINO_HMAC_SECRET={secret}\n");
+                    using (var fs = new FileStream(d.EnvFile, opts)) using (var f = new StreamWriter(fs, new System.Text.UTF8Encoding(false))) f.Write($"INO_BASE_URL={prof.BaseUrl}\nINO_CHANNEL={channelCode}\nINO_ENVIRONMENT={firmEnvironment}\nINO_API_KEY={apiKey}\nINO_HMAC_SECRET={secret}\n");
                     kept.Add($"{d.EnvFile} (mode 0600)");
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed.Add($"{d.EnvFile}: {e.Message}"); }

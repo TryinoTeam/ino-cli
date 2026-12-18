@@ -13,6 +13,7 @@ public class LoginTests
     sealed class FakeAuth
     {
         public string? Challenge;
+        public string Environment = "test";
         public int Refreshes;
         public readonly List<string> Revoked = [];
         public readonly List<string> Managed = [];
@@ -23,7 +24,7 @@ public class LoginTests
         public RouteHandler Handler => new((req, body) =>
         {
             var form = System.Web.HttpUtility.ParseQueryString(Encoding.UTF8.GetString(body));
-            var token = Jwt(new { ino_tenant = "tacme001", ino_env = "test", name = "Dana Whitfield", oid = "11111111-2222-3333-4444-555555555555", scope = "offline_access integration:read", exp = 1900000000 });
+            var token = Jwt(new { ino_tenant = "tacme001", ino_env = Environment, name = "Dana Whitfield", oid = "11111111-2222-3333-4444-555555555555", scope = "offline_access integration:read", exp = 1900000000 });
             switch (req.RequestUri!.AbsolutePath)
             {
                 case "/oauth/token" when form["grant_type"] == "authorization_code":
@@ -231,6 +232,26 @@ public class LoginTests
         var (c3, out3, _) = await h.Run("keys", "create", "--channel", "MODERN_ECOM", "--name", "POS", "--full-access", "--show-secret");
         Assert.Equal(ExitCodes.Ok, c3);
         Assert.Contains("s3cr3t-value-0001", out3);
+    }
+
+    [Fact]
+    public async Task A_key_made_on_a_live_firm_is_saved_as_live_so_writes_with_it_are_asked_about()
+    {
+        var (h, auth) = await SignedIn();
+        using var _ = h;
+        auth.Environment = "live";
+        var file = Path.Combine(Path.GetTempPath(), $"ino-{Guid.NewGuid():N}.env");
+        try
+        {
+            var (code, _, err) = await h.Run("keys", "create", "--channel", "MODERN_ECOM", "--name", "POS", "--scopes", "transaction.create", "--save-profile", "pos-live", "--env-file", file, "--live-firm", "tabc1234");
+            Assert.True(code == ExitCodes.Ok, err);
+            Assert.Contains("INO_ENVIRONMENT=live", File.ReadAllText(file));
+            // A write with that key on the live firm is asked about (and nothing is sent from a script without --live --yes).
+            var (c2, _, err2) = await h.Run("api", "call", "transaction.create", "-p", "pos-live", "-d", "{}");
+            Assert.NotEqual(ExitCodes.Ok, c2);
+            Assert.Contains("LIVE", err2);
+        }
+        finally { File.Delete(file); }
     }
 
     [Fact]

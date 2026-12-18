@@ -259,6 +259,11 @@ public static class InoLogin
         return await ManageAsync(ctx, target, s.AccessToken, method, path, ct, body, idempotencyKey);
     }
 
+    /// <summary>"test" only when the sign-in says so, else "live": a key saved from it must never be taken for a test key (live writes then ask).</summary>
+    public static async Task<string> EnvironmentAsync(CliContext ctx, string profile, Target target, CancellationToken ct) =>
+        await RefreshAsync(ctx, profile, target, ct) is { } s ? Text(s.Claims, "ino_env") == "test" ? "test" : "live"
+            : throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+
     /// <summary>
     /// A command that changes a live firm: the person types the firm's code once per command (or gives it with --live-firm). Reads, previews and
     /// checks change nothing and are not asked about. The engine checks the live scope and the roles itself; this is against writing to the wrong firm.

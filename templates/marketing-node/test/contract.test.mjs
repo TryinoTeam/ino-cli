@@ -46,10 +46,10 @@ test("ping proves the secret", () => withServer(async call => {
 }));
 
 test("profile, event, subscription, unsubscribe, delete", () => withServer(async call => {
-  const up = await call("profile.upsert", { externalId: "m1", profileId: null, contact: { email: "avery@example.com" }, properties: { "Ino Tier": "Gold" }, unset: [] });
+  const up = await call("profile.upsert", { externalId: "m1", profileId: null, contact: { email: "avery@example.com" }, properties: { "Ino VIP Tier Name": "Gold" }, unset: [] });
   assert.equal(up.status, 200);
   const id = up.body.profileId;
-  assert.equal((await call("profile.upsert", { externalId: "m1", profileId: id, contact: { email: "avery@example.com" }, properties: {}, unset: ["Ino Tier"] })).body.profileId, id);
+  assert.equal((await call("profile.upsert", { externalId: "m1", profileId: id, contact: { email: "avery@example.com" }, properties: {}, unset: ["Ino VIP Tier Name"] })).body.profileId, id);
   assert.equal((await call("event.track", { profileId: id, name: "points.earned", eventId: "e1", time: new Date().toISOString(), properties: {} })).status, 202);
   assert.equal((await call("event.track", { profileId: id, name: "points.earned", eventId: "e1", time: new Date().toISOString(), properties: {} })).status, 202);
   const sub = await call("profile.subscription", { profileId: id });

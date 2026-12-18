@@ -83,10 +83,10 @@ public class ContractTests
         };
         JsonObject Event(string id, string eventId) => new() { ["profileId"] = id, ["name"] = "points.earned", ["eventId"] = eventId, ["time"] = DateTimeOffset.UtcNow.ToString("O"), ["properties"] = new JsonObject() };
 
-        var up = await Call(http, url, "profile.upsert", Upsert(null, new JsonObject { ["email"] = "avery@example.com" }, new JsonObject { ["Ino Tier"] = "Gold" }));
+        var up = await Call(http, url, "profile.upsert", Upsert(null, new JsonObject { ["email"] = "avery@example.com" }, new JsonObject { ["Ino VIP Tier Name"] = "Gold" }));
         Assert.Equal(200, up.Status);
         var id = up.Body["profileId"]!.GetValue<string>();
-        Assert.Equal(id, (await Call(http, url, "profile.upsert", Upsert(id, new JsonObject { ["email"] = "avery@example.com" }, [], "Ino Tier"))).Body["profileId"]!.GetValue<string>());
+        Assert.Equal(id, (await Call(http, url, "profile.upsert", Upsert(id, new JsonObject { ["email"] = "avery@example.com" }, [], "Ino VIP Tier Name"))).Body["profileId"]!.GetValue<string>());
         Assert.Equal(202, (await Call(http, url, "event.track", Event(id, "e1"))).Status);
         Assert.Equal(202, (await Call(http, url, "event.track", Event(id, "e1"))).Status);
         var sub = (await Call(http, url, "profile.subscription", new JsonObject { ["profileId"] = id })).Body;
