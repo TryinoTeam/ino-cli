@@ -100,3 +100,15 @@ public class SignInLockTests
         finally { Directory.Delete(dir, true); }
     }
 }
+
+public class CampaignDatesTests
+{
+    [Fact]
+    public void An_open_campaign_is_said_as_open_not_as_dots()
+    {
+        Assert.Equal("no start or end date", Commands.Dates(null, null));
+        Assert.StartsWith("from 2027-", Commands.Dates(System.Text.Json.Nodes.JsonValue.Create("2027-01-10T12:00:00Z"), null));
+        Assert.Contains(", no end date", Commands.Dates(System.Text.Json.Nodes.JsonValue.Create("2027-01-10T12:00:00Z"), null));
+        Assert.Contains(" to 2027-", Commands.Dates(System.Text.Json.Nodes.JsonValue.Create("2027-01-10T12:00:00Z"), System.Text.Json.Nodes.JsonValue.Create("2027-02-10T12:00:00Z")));
+    }
+}

@@ -2064,9 +2064,8 @@ public static class Commands
                         || (c["name"]?.ToString() ?? "").Contains(wantText, StringComparison.OrdinalIgnoreCase))).ToList();
                 if (r is JsonObject whole) { whole = (JsonObject)whole.DeepClone(); whole["campaigns"] = new JsonArray(rows.Select(x => x.DeepClone()).ToArray()); r = whole; }
             }
-            string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
             Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? (string.IsNullOrEmpty(wantStatus) && string.IsNullOrEmpty(wantText) ? "No campaigns yet." : "No campaign matches.") : string.Join("\n", rows.Select(c =>
-                $"{Safe(c["code"])}  {Safe(c["name"])}: {(c["live"]?.GetValue<bool>() == true ? "RUNNING" : Safe(c["status"]))}, approval {Safe(c["approval"])}, {Day(c["start"])} to {Day(c["end"])}"
+                $"{Safe(c["code"])}  {Safe(c["name"])}: {(c["live"]?.GetValue<bool>() == true ? "RUNNING" : Safe(c["status"]))}, approval {Safe(c["approval"])}, {Dates(c["start"], c["end"])}"
                 + (c["sales"] is null ? "" : $", {Safe(c["sales"])} {Safe(r?["currency"])} sales, {Safe(c["points"])} points"))));
         });
         campaignsCmd.Subcommands.Add(cList);
@@ -3081,6 +3080,20 @@ public static class Commands
     /// answers the channel's fields ({httpStatus, message, …}), one without answers the engine's envelope ({ResponseCode, ResponseMessage, Data}).
     /// <c>body</c> stays as it came; <c>result</c> is {ok, code, message, data} for scripts.
     /// </summary>
+    /// <summary>A campaign's dates for a person: an open end is said as such, not "… to …".</summary>
+    internal static string Dates(JsonNode? start, JsonNode? end)
+    {
+        static string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)
+            ? d.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
+        return (start, end) switch
+    {
+        (null, null) => "no start or end date",
+        (_, null) => $"from {Day(start)}, no end date",
+        (null, _) => $"until {Day(end)}",
+        _ => $"{Day(start)} to {Day(end)}",
+    };
+    }
+
     internal static JsonObject Normalized(int status, JsonNode? body, bool ok)
     {
         static JsonNode? Get(JsonObject o, params string[] names) => names.Select(n => o.FirstOrDefault(kv => string.Equals(kv.Key, n, StringComparison.OrdinalIgnoreCase)).Value).FirstOrDefault(v => v is not null);

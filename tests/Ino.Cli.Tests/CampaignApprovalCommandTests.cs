@@ -151,7 +151,7 @@ public class CampaignApprovalCommandTests
             """;
         var (code, output, err) = await h.Run("--profile", "dev", "campaigns", "list");
         Assert.True(code == ExitCodes.Ok, err);
-        Assert.Contains("RUNNING, approval APPROVED, 2026-12-16 to …, 1250.5 TRY sales, 40 points", output);
+        Assert.Contains("RUNNING, approval APPROVED, from 2026-12-16, no end date, 1250.5 TRY sales, 40 points", output);
         Assert.DoesNotContain('\u001b', output);
         f.ViewText = """{"data":{"segments":[{"code":"VIP","active":true,"memberCount":12,"lastRefreshedOn":"2026-12-16T09:00:00Z","untrusted":{"name":"VIP members","rule":"spend is at least 500"}},{"code":"NEW","active":false,"untrusted":{"name":"New"}}]}}""";
         (_, output, _) = await h.Run("--profile", "dev", "segments", "list");
