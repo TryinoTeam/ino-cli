@@ -90,6 +90,19 @@ public static class McpServe
             o.ServerInstructions = Instructions;
         });
         if (input is not null && output is not null) mcp.WithStreamServerTransport(input, output); else mcp.WithStdioServerTransport();
+        // F9: the arguments are checked by name first, and a tool that fails is a result the model can read, never the SDK's "An error occurred".
+        mcp.WithRequestFilters(f => f.AddCallToolFilter(next => async (request, ct) =>
+        {
+            var name = request.Params?.Name ?? "";
+            if (CheckArguments(settings, name, request.Params?.Arguments as IReadOnlyDictionary<string, JsonElement>
+                    ?? request.Params?.Arguments?.ToDictionary(kv => kv.Key, kv => kv.Value)) is { } refused) return refused;
+            try { return await next(request, ct); }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                return Error(settings, "TOOL_FAILED", $"{name} could not run with these arguments: check their types against the tool's schema (body is an object).",
+                    e is JsonException or ArgumentException or FormatException or InvalidOperationException ? null : "Try again; if it keeps failing, run `ino doctor`.");
+            }
+        }));
         if (settings.Toolsets.Contains("dev")) mcp.WithTools<DevTools>();
         if (settings.Toolsets.Contains("integration")) mcp.WithTools<IntegrationTools>();
         if (WritesAvailable(settings)) mcp.WithTools<WriteTools>();
@@ -132,11 +145,43 @@ public static class McpServe
     }
 
     /// <summary>The body argument: a JSON object only (no @file, no stdin: the MCP transport owns stdin and local files are not sent).</summary>
-    internal static (JsonObject? Body, CallToolResult? Error) Body(McpSettings s, string? json)
+    /// <summary>F9 (field test 2026-12-22): an AI sends the body as an object (its natural way) or as a JSON string; both are taken.</summary>
+    internal static (JsonObject? Body, CallToolResult? Error) Body(McpSettings s, JsonElement? body)
     {
+        if (body is not { } e || e.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return (null, null);
+        if (e.ValueKind == JsonValueKind.Object) return (JsonObject.Create(e.Clone()), null);
+        if (e.ValueKind != JsonValueKind.String) return (null, Error(s, "BAD_BODY", $"body is a JSON {e.ValueKind.ToString().ToLowerInvariant()}; it must be an object, e.g. {{\"orderNumber\":\"A1\"}}."));
+        var json = e.GetString();
         if (string.IsNullOrWhiteSpace(json)) return (null, null);
         try { return JsonNode.Parse(json) is JsonObject o ? (o, null) : (null, Error(s, "BAD_BODY", "body must be a JSON object, e.g. {\"orderNumber\":\"A1\"}.")); }
         catch (JsonException) { return (null, Error(s, "BAD_BODY", "body is not valid JSON.")); }
+    }
+
+    /// <summary>
+    /// F9: each tool's arguments, from its method (the SDK names them after the parameters). A call with an argument the tool does not take, or without a
+    /// required one, is answered with their names before anything runs; the SDK alone ignored the first and said only "An error occurred" for the second.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, (string[] All, string[] Required)> Arguments =
+        new[] { typeof(DevTools), typeof(IntegrationTools), typeof(WriteTools) }.SelectMany(t => t.GetMethods())
+            .Select(m => (m, a: m.GetCustomAttributes(typeof(McpServerToolAttribute), false).OfType<McpServerToolAttribute>().FirstOrDefault()))
+            .Where(x => x.a?.Name is not null)
+            .ToDictionary(x => x.a!.Name!, x =>
+            {
+                var ps = x.m.GetParameters().Where(p => p.ParameterType != typeof(CancellationToken)).ToArray();
+                return (ps.Select(p => p.Name!).ToArray(), ps.Where(p => !p.HasDefaultValue).Select(p => p.Name!).ToArray());
+            }, StringComparer.Ordinal);
+
+    internal static CallToolResult? CheckArguments(McpSettings? s, string tool, IReadOnlyDictionary<string, JsonElement>? args)
+    {
+        if (!Arguments.TryGetValue(tool, out var known)) return null;
+        var given = args?.Keys.ToArray() ?? [];
+        var unknown = given.Where(g => !known.All.Contains(g, StringComparer.Ordinal)).ToArray();
+        var takes = known.All.Length == 0 ? "no arguments" : "only " + string.Join(", ", known.All);
+        if (unknown.Length > 0)
+            return Error(s, "UNKNOWN_ARGUMENT", $"{tool} does not take {string.Join(", ", unknown)}; it takes {takes}.",
+                unknown.Contains("data") && known.All.Contains("body") ? "Put the request's fields in body." : null);
+        var missing = known.Required.Where(r => args is null || !args.TryGetValue(r, out var v) || v.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined).ToArray();
+        return missing.Length > 0 ? Error(s, "MISSING_ARGUMENT", $"{tool} needs {string.Join(", ", missing)}; it takes {takes}.") : null;
     }
 
     internal static async Task<CallToolResult> CallAsync(McpSettings s, string operation, JsonObject? body, string? requestId, CancellationToken ct)
@@ -183,7 +228,7 @@ public sealed class DevTools(McpSettings s)
     public CallToolResult ApiDescribe([Description("Operation name, e.g. transaction.create")] string operation)
     {
         var info = Catalog.Find(operation);
-        if (info is null) return McpServe.Error(s, "UNKNOWN_OPERATION", $"{operation} is not a channel operation. Use ino_api_list.");
+        if (info is null) return McpServe.Error(s, "UNKNOWN_OPERATION", $"{operation} is not a channel operation.{Names.DidYouMean(operation, Catalog.Operations.Select(o => (o.Name, o.Purpose)))} Use ino_api_list.");
         var r = Docs.SectionFor(operation);
         return McpServe.Reply(s, new JsonObject
         {
@@ -197,7 +242,7 @@ public sealed class DevTools(McpSettings s)
     [McpServerTool(Name = "ino_api_read", ReadOnly = true, OpenWorld = true, Idempotent = true),
      Description("Call a READ operation of the channel API with a signed request. On a live profile only order.loyalty, transaction.return.inquiry and transaction.return.quote. The body's field names follow the channel's mapping.")]
     public async Task<CallToolResult> ApiRead([Description("order.loyalty, transaction.return.inquiry, transaction.return.quote or game.programs")] string operation,
-        [Description("JSON object body; field names follow the channel's mapping, e.g. {\"requestId\":\"<guid>\",\"orderNumber\":\"A1\"}")] string? body = null, CancellationToken ct = default)
+        [Description("The body as a JSON object (or the same object as a JSON string); field names follow the channel's mapping, e.g. {\"requestId\":\"<guid>\",\"orderNumber\":\"A1\"}")] JsonElement? body = null, CancellationToken ct = default)
     {
         if (!McpServe.McpReads.Contains(operation))
             return McpServe.Error(s, "NOT_A_READ_TOOL_OPERATION", $"ino_api_read calls only {string.Join(", ", McpServe.McpReads.Order(StringComparer.Ordinal))}.",
@@ -281,10 +326,10 @@ public sealed class WriteTools(McpSettings s)
     [McpServerTool(Name = "ino_api_write", Destructive = true, ReadOnly = false, OpenWorld = true, Idempotent = false),
      Description("Call an operation that CHANGES DATA or can (transaction.create, customer.create, voucher.redeem, campaign.inquiry, voucher.validate …) on the TEST environment. Ask the user before every call. A requestId is added when the body has none and is returned: retry a timed-out call with the same requestId.")]
     public async Task<CallToolResult> ApiWrite([Description("An operation from ino_api_list that ino_api_read does not call")] string operation,
-        [Description("JSON object body; field names follow the channel's mapping")] string? body = null, CancellationToken ct = default)
+        [Description("The body as a JSON object (or the same object as a JSON string); field names follow the channel's mapping")] JsonElement? body = null, CancellationToken ct = default)
     {
         if (s.Live) return McpServe.Error(s, "LIVE", "Writes are never available when the environment is live (or when the engine did not confirm test).");
-        if (Catalog.Find(operation) is null) return McpServe.Error(s, "UNKNOWN_OPERATION", $"{operation} is not a channel operation. Use ino_api_list.");
+        if (Catalog.Find(operation) is null) return McpServe.Error(s, "UNKNOWN_OPERATION", $"{operation} is not a channel operation.{Names.DidYouMean(operation, Catalog.Operations.Select(o => (o.Name, o.Purpose)))} Use ino_api_list.");
         if (McpServe.McpReads.Contains(operation)) return McpServe.Error(s, "USE_READ", $"{operation} only reads; use ino_api_read.");
         if (McpServe.NotOffered.Contains(operation)) return McpServe.Error(s, "NOT_OFFERED", $"{operation} returns personal data and is not offered through MCP.");
         var (b, err) = McpServe.Body(s, body);

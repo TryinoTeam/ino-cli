@@ -150,6 +150,35 @@ public class McpTests
     }
 
     [Fact]
+    public async Task F9_the_body_may_be_an_object_and_wrong_or_missing_arguments_are_named()
+    {
+        using var engine = new LocalEngine();
+        await using var c = await Start(Config(engine.Url, "test", mcpWrites: false));
+        // An object (an AI's natural way) and the same object as a string both reach the engine.
+        var asObject = await c.CallToolAsync("ino_api_read", Args(("operation", "order.loyalty"), ("body", new Dictionary<string, object?> { ["orderNumber"] = "A1" })));
+        Assert.NotEqual(true, asObject.IsError);
+        Assert.Contains(engine.Paths, p => p == "/t/tabc1234/api/v1/MODERN_ECOM/order.loyalty");
+        var asText = await c.CallToolAsync("ino_api_read", Args(("operation", "order.loyalty"), ("body", "{\"orderNumber\":\"A1\"}")));
+        Assert.NotEqual(true, asText.IsError);
+        // An argument the tool does not take is refused with the names it takes, before anything runs.
+        var before = engine.Paths.Count;
+        var unknown = await c.CallToolAsync("ino_api_read", Args(("operation", "order.loyalty"), ("data", "{}")));
+        Assert.True(unknown.IsError);
+        Assert.Contains("UNKNOWN_ARGUMENT", Text(unknown));
+        Assert.Contains("does not take data; it takes only operation, body", Text(unknown));
+        Assert.Contains("Put the request's fields in body.", Text(unknown));
+        // A missing required one is named too (the SDK said only "An error occurred").
+        var missing = await c.CallToolAsync("ino_api_read", Args(("body", "{}")));
+        Assert.True(missing.IsError);
+        Assert.Contains("ino_api_read needs operation", Text(missing));
+        // A body that is not an object says what it is.
+        var list = await c.CallToolAsync("ino_api_read", Args(("operation", "order.loyalty"), ("body", new[] { 1, 2 })));
+        Assert.True(list.IsError);
+        Assert.Contains("body is a JSON array", Text(list));
+        Assert.Equal(before, engine.Paths.Count);
+    }
+
+    [Fact]
     public async Task Engine_data_is_untrusted_and_secret_shapes_are_masked()
     {
         using var engine = new LocalEngine();

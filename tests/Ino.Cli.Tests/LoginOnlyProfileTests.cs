@@ -39,7 +39,7 @@ public class LoginOnlyProfileTests
                     if (path.EndsWith("/api-keys", StringComparison.Ordinal))
                         return RouteHandler.Json("""{"data":{"id":"5c1d0000-0000-0000-0000-000000000001","channel":"MODERN_ECOM","keyPrefix":"ik_test_ab1","apiKey":"ik_test_ab1cdefghijklmnopqrstuvwxyz12","secret":"s3cr3t-value-0001"}}""");
                     return path.EndsWith("/channels", StringComparison.Ordinal)
-                        ? RouteHandler.Json("""{"data":{"channels":[{"code":"MODERN_ECOM","hasMapping":true,"activeKeys":1,"requests24h":12,"failed24h":0}]}}""")
+                        ? RouteHandler.Json("""{"data":{"channels":[{"code":"MODERN_ECOM","hasMapping":true,"allowedOperations":["transaction.create","campaign.inquiry"],"activeKeys":1,"requests24h":12,"failed24h":0}]}}""")
                         : RouteHandler.Json("""{"data":{"ended":1}}""");
                 default: return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
@@ -128,8 +128,6 @@ public class LoginOnlyProfileTests
     [InlineData("events", "list")]
     [InlineData("listen")]
     [InlineData("webhooks", "list")]
-    [InlineData("mcp", "serve")]
-    [InlineData("agent", "setup", "--client", "cursor", "--dry-run")]
     public async Task L3_channel_commands_stop_before_any_request_on_a_login_only_profile(params string[] args)
     {
         var (h, _) = New();
@@ -140,6 +138,48 @@ public class LoginOnlyProfileTests
         Assert.Contains("for signing in only", err);
         Assert.Contains("ino keys create", err);
         Assert.Empty(h.Http.Seen);
+    }
+
+    [Fact]
+    public async Task F5_the_local_mcp_server_names_the_remote_one_and_agent_setup_writes_it_for_a_sign_in_profile()
+    {
+        var (h, _) = New();
+        using var __ = h;
+        Assert.Equal(ExitCodes.Ok, (await h.Run("login", "--base-url", Base)).Code);
+        var (code, _, err) = await h.Run("mcp", "serve");
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("ino mcp proxy --profile tabc1234", err);
+        Assert.Contains("--remote", err);
+        Assert.Empty(h.Http.Seen);
+        var (sc, so, se) = await h.Run("agent", "setup", "--client", "cursor", "--dry-run");
+        Assert.True(sc == ExitCodes.Ok, se);
+        Assert.Contains("remote MCP through `ino mcp proxy`", se);
+        Assert.Contains("The client reaches your tenant's remote MCP as you", so);
+    }
+
+    [Fact]
+    public async Task F14_a_full_access_key_says_which_operations_its_channel_keeps_closed()
+    {
+        var (h, _) = New();
+        using var __ = h;
+        Assert.Equal(ExitCodes.Ok, (await h.Run("login", "--base-url", Base)).Code);
+        var (code, output, err) = await h.Run("keys", "create", "--channel", "MODERN_ECOM", "--name", "POS", "--full-access", "--save-profile", "pos-full");
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Contains("Full access is the 2 operation(s) MODERN_ECOM allows.", output);
+        Assert.Contains("game.programs", output);
+        Assert.DoesNotContain("transaction.create,", output.Split("cannot call them:")[1]);
+    }
+
+    [Fact]
+    public async Task F16_whoami_says_who_a_sign_in_profile_is()
+    {
+        var (h, _) = New();
+        using var __ = h;
+        Assert.Equal(ExitCodes.Ok, (await h.Run("login", "--base-url", Base)).Code);
+        var (code, output, err) = await h.Run("whoami");
+        Assert.True(code == ExitCodes.Ok, err);
+        Assert.Contains("Profile tabc1234: signed in as", output);
+        Assert.Contains("Dana Whitfield", output);
     }
 
     [Fact]

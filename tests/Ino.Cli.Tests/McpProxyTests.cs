@@ -61,4 +61,49 @@ public class McpProxyTests
         Assert.Equal(afterLogin + 2, tokens);                // one refresh at start, one after the 401
         Assert.DoesNotContain("Bearer", Encoding.UTF8.GetString(output.ToArray()));
     }
+
+    [Fact]
+    public async Task A_tool_call_Ino_could_not_answer_is_a_readable_tool_result_and_other_calls_stay_rpc_errors()
+    {
+        // F8 (20M load test): the proxy's own failures reached the model as a .NET sentence in a JSON-RPC error, which clients show as a broken server.
+        using var h = new Harness();
+        h.Browser = async url =>
+        {
+            var q = System.Web.HttpUtility.ParseQueryString(url.Query);
+            _ = Task.Run(async () => { using var c = new HttpClient(); await c.GetAsync($"{q["redirect_uri"]}?code=code-1&state={q["state"]}"); });
+            await Task.CompletedTask;
+        };
+        h.Auth = new RouteHandler((req, body) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/oauth/token")
+                return RouteHandler.Json($$"""{"access_token":"{{Jwt(new { ino_tenant = "tabc1234", ino_env = "test", scope = "offline_access", exp = 1900000000 })}}","refresh_token":"rt"}""");
+            if (path == "/t/tabc1234/mcp")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.GatewayTimeout) { Content = new StringContent("<html>504</html>", Encoding.UTF8, "text/html") };
+                r.Headers.Add("x-azure-ref", "ref-504");
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        await h.AddProfile();
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "login")).Code);
+        h.McpIn = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"ino_insights_query\",\"arguments\":{}}}\n" +
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\"}\n"));
+        var output = new MemoryStream();
+        h.McpOut = output;
+        Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "mcp", "proxy")).Code);
+        var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToArray();
+        var call = lines.Single(l => l["id"]!.GetValue<int>() == 7);
+        Assert.Null(call["error"]);
+        Assert.True(call["result"]!["isError"]!.GetValue<bool>());
+        var text = call["result"]!["content"]![0]!["text"]!.ToString();
+        Assert.Contains("504", text);
+        Assert.Contains("ref-504", text);
+        Assert.DoesNotContain("HttpClient", text);
+        Assert.False(text.EndsWith(' '));
+        var list = lines.Single(l => l["id"]!.GetValue<int>() == 8);
+        Assert.Equal(-32000, list["error"]!["code"]!.GetValue<int>());
+    }
 }

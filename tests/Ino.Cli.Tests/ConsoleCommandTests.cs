@@ -20,7 +20,9 @@ public class ConsoleCommandTests
           {"name":"keys.create","title":"Create an API key","change":true,"params":[],"body":"{name}","output":"secret"},
           {"name":"credentials.create","title":"Add a credential","change":true,"params":[],"body":"{name}","secret":"secret","secretKey":"credentials.transport-key"},
           {"name":"catalog-connector.test","title":"Try","change":false,"params":[],"body":"{connection{}}","secret":"connection.password","secretKey":"credentials.transport-key"},
-          {"name":"games.picture-upload","title":"Upload","change":true,"params":["code"],"body":"the picture file","upload":true}],
+          {"name":"games.picture-upload","title":"Upload","change":true,"params":["code"],"body":"the picture file","upload":true},
+          {"name":"campaigns.check","title":"Check a draft","change":false,"params":[],"body":"{campaign, timeZone}"},
+          {"name":"members.c360","title":"Customer 360","change":false,"params":["id","part"],"query":"order","body":null,"choices":{"part":["wallet","profile"]}}],
          "consoleOnly":{"/api/users/role":"Giving a role stays with a person."}}
         """;
 
@@ -112,6 +114,7 @@ public class ConsoleCommandTests
         Assert.Equal(ExitCodes.Conflict, r.Code);
         Assert.Contains("Confirm the currency.", r.Err);
         Assert.Contains("currency\"]", r.Err);
+        Assert.DoesNotContain("\\u0022", r.Err);                                  // F23: readable, not escaped JSON
         f.Answer = _ => RouteHandler.Json("""{"error":"forbidden"}""", HttpStatusCode.Forbidden);
         r = await Run(h, "run", "vouchers.list");
         Assert.Equal(ExitCodes.Auth, r.Code);
@@ -204,5 +207,75 @@ public class ConsoleCommandTests
             Assert.Single(f.Runs);
             Assert.Equal(ExitCodes.Ok, (await h.Run("--profile", "dev", "--live-firm", "tabc1234", "console", "run", "campaigns.decide", "id=1", "-d", """{"action":"submit"}""")).Code);
         }
+    }
+
+    // F7 (field test 2026-12-22): the firewall's refusal was reported as "your role does not allow this".
+    static HttpResponseMessage FromFirewall(string body, string type = "text/html")
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent(body, Encoding.UTF8, type) };
+        r.Headers.TryAddWithoutValidation("x-azure-ref", "20261222T1800Z-abc123");
+        return r;
+    }
+
+    [Fact]
+    public async Task F10_F11_F17_a_refused_body_or_filter_names_what_the_operation_takes()
+    {
+        var (h, f) = await SignedIn();
+        using var hh = h;
+        // A change that takes a body is not sent without one.
+        var runs = f.Runs.Count;
+        var r = await Run(h, "run", "campaigns.decide", "id=1");
+        Assert.Equal(ExitCodes.Usage, r.Code);
+        Assert.Contains("takes a body: {action}", r.Err);
+        Assert.Equal(runs, f.Runs.Count);
+        // A read goes with an empty body; the engine's bare refusal comes back with the body the operation takes.
+        f.Answer = op => op == "campaigns.check" ? RouteHandler.Json("""{"error":"invalid_request"}""", HttpStatusCode.BadRequest) : null;
+        r = await Run(h, "run", "campaigns.check");
+        Assert.Equal("{}", f.Runs[^1].Body["body"]!.ToJsonString());
+        Assert.Contains("Ino refused the body.", r.Err);
+        Assert.Contains("campaigns.check takes exactly this body: {campaign, timeZone}", r.Err);
+        // Filters: the same, with an example.
+        f.Answer = op => op == "vouchers.list" ? RouteHandler.Json("""{"error":"invalid_query"}""", HttpStatusCode.BadRequest) : null;
+        r = await Run(h, "run", "vouchers.list", "state=x");
+        Assert.Contains("Ino refused the filters.", r.Err);
+        Assert.Contains("vouchers.list takes these filters: status. Example: ino console run vouchers.list status=…", r.Err);
+        // The engine's own sentence stays when it has one.
+        f.Answer = _ => RouteHandler.Json("""{"error":"invalid_request","error_description":"The rule is not valid JSON."}""", HttpStatusCode.BadRequest);
+        r = await Run(h, "run", "campaigns.check", "-d", """{"campaign":{}}""");
+        Assert.Contains("The rule is not valid JSON.", r.Err);
+        // F17: the values a param may take are in the description.
+        var d = await Run(h, "describe", "members.c360");
+        Assert.Contains("part is one of: profile, wallet", d.Out);
+    }
+
+    [Fact]
+    public async Task A_firewall_refusal_is_named_as_such_with_its_reference_and_its_own_exit_code()
+    {
+        var (h, f) = await SignedIn();
+        using var hh = h;
+        f.Answer = _ => FromFirewall("""{"error":"blocked_by_firewall","error_description":"A firewall in front of Ino refused this request before it reached Ino.","reference":"20261222T1800Z-abc123"}""");
+        var (code, _, err) = await Run(h, "run", "campaigns.get", "id=1");
+        Assert.Equal(ExitCodes.Blocked, code);
+        Assert.Contains("firewall", err);
+        Assert.Contains("20261222T1800Z-abc123", err);
+        Assert.DoesNotContain("does not allow", err);
+
+        var (c2, o2, _) = await h.Run("--json", "--profile", "dev", "console", "run", "campaigns.get", "id=1");
+        Assert.Equal(ExitCodes.Blocked, c2);
+        Assert.Contains("BLOCKED_BY_FIREWALL", o2 + (await h.Run("--json", "--profile", "dev", "console", "run", "campaigns.get", "id=1")).Err);
+
+        // An older policy: an empty 403 with Front Door's reference is not called a missing role either.
+        f.Answer = _ => FromFirewall("");
+        var (c3, _, e3) = await Run(h, "run", "campaigns.get", "id=1");
+        Assert.Equal(ExitCodes.Auth, c3);
+        Assert.Contains("firewall", e3);
+        Assert.Contains("20261222T1800Z-abc123", e3);
+
+        // Ino's own refusal is still Ino's.
+        f.Answer = _ => RouteHandler.Json("""{"error":"forbidden","error_description":"Your role does not allow this."}""", HttpStatusCode.Forbidden);
+        var (c4, _, e4) = await Run(h, "run", "campaigns.get", "id=1");
+        Assert.Equal(ExitCodes.Auth, c4);
+        Assert.Contains("Your role does not allow this.", e4);
+        Assert.DoesNotContain("firewall", e4);
     }
 }

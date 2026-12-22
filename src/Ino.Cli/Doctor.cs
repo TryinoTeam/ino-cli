@@ -5,6 +5,16 @@ public sealed record Check(string Name, string State, string Detail);
 /// <summary>`ino doctor`: profile, keychain, address, clock and key, each ok / warn / fail. It makes one signed GET (events?limit=1) and no writes.</summary>
 public static class Doctor
 {
+    /// <summary>F22: a newer ino is a warning with how to get it (never a failure: an old CLI still works with the engine).</summary>
+    public static async Task<Check?> VersionAsync(CliContext ctx, string current, CancellationToken ct)
+    {
+        if (ctx.LatestRelease is null || await ctx.LatestRelease(ct) is not { } latest) return null;
+        if (!Version.TryParse(latest.Split('-', '+')[0], out var l) || !Version.TryParse(current.Split('-', '+')[0], out var c)) return null;
+        return l > c
+            ? new Check("version", "warn", $"ino {latest} is out (you have {current}). Update: brew update && brew upgrade tryinoteam/tap/ino, or download it from https://github.com/TryinoTeam/ino-cli/releases/latest")
+            : new Check("version", "ok", $"ino {current} is the newest version.");
+    }
+
     public static async Task<List<Check>> RunAsync(CliContext ctx, string? profileFlag, CancellationToken ct)
     {
         var checks = new List<Check>();
@@ -57,6 +67,12 @@ public static class Doctor
         catch (CliException e)
         {
             checks.Add(new("key", "fail", e.Message));
+            return checks;
+        }
+        // F7: the firewall's 403 is not the engine's "no events scope"; the key was never checked.
+        if (res.Status >= 400 && HttpRefusal.Explain(res.Status, res.Body, res.EdgeReference) is { } edge)
+        {
+            checks.Add(new("key", "fail", $"{edge.Message} {edge.Hint}"));
             return checks;
         }
         if (res.Status is 200 or 403)

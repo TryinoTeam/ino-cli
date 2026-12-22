@@ -5,6 +5,9 @@ public static class ExitCodes
 {
     public const int Ok = 0, Business = 1, Usage = 2, Auth = 3, NotFound = 4, Conflict = 5, RateLimited = 6, Network = 7;
 
+    /// <summary>The firewall in front of Ino refused the request; Ino never saw it (<see cref="HttpRefusal"/>).</summary>
+    public const int Blocked = 8;
+
     public static int FromStatus(int status) => status switch
     {
         >= 200 and < 300 => Ok,

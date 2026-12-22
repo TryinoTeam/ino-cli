@@ -52,7 +52,7 @@ public static class ConsoleOps
     }
 
     public static JsonObject Find(JsonObject catalog, string name) => Operations(catalog).FirstOrDefault(o => Text(o["name"]) == name)
-        ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"There is no operation {Commands.Safe(JsonValue.Create(name))}.", "`ino console list` shows them all, and at its end what only Ino Console does (giving roles, for one).");
+        ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"There is no operation {Commands.Safe(JsonValue.Create(name))}.{Names.DidYouMean(name, Operations(catalog).Select(o => (Text(o["name"]), $"{Text(o["title"])} {Text(o["body"])}")))}", "`ino console list` shows them all, and at its end what only Ino Console does (giving roles, for one).");
 
     static string[] Params(JsonObject o) => o["params"] is JsonArray a ? [.. a.Select(Text)] : [];
 
@@ -63,6 +63,9 @@ public static class ConsoleOps
         sb.AppendLine($"{Commands.Safe(o["name"])}: {Commands.Safe(o["title"])} ({(Flag(o["change"]) ? "changes something; needs console:write" : "reads; needs console:read")})");
         var p = Params(o);
         if (p.Length > 0) sb.AppendLine($"  {"values",-9} {string.Join(" ", p.Select(x => Commands.Safe(JsonValue.Create(x)) + "=…"))} (required)");
+        if (o["choices"] is JsonObject choices)
+            foreach (var (k, v) in choices)
+                if (v is JsonArray list) sb.AppendLine($"  {"",-9} {Commands.Safe(JsonValue.Create(k))} is one of: {string.Join(", ", list.Select(i => Commands.Safe(i)).Order(StringComparer.Ordinal))}");
         Line("filters", o["query"]);
         Line("body", o["body"]);
         if (Text(o["secret"]).Length > 0) sb.AppendLine($"  {"secret",-9} asked for without showing it, or --secret-env / --secret-file; never in --data");
@@ -112,6 +115,14 @@ public static class ConsoleOps
         var secretPath = Text(op["secret"]);
         if (secretPath.Length > 0) body = await WithSecretAsync(ctx, profile, target, op, secretPath, body ?? [], x, ct);
         else if (x.SecretEnv is not null || x.SecretFile is not null) throw new CliException(ExitCodes.Usage, "NO_SECRET_TAKEN", $"{x.Operation} takes no secret.");
+        // F10 (field test 2026-12-22): a change that takes a body is not sent without one (say what it takes); a read is sent with an empty one, whose fields
+        // may all be optional (an export's status), and a refusal names the body the operation takes (below).
+        if (body is null && !Flag(op["upload"]) && Text(op["body"]) is { Length: > 2 } shape && shape != "{}")
+        {
+            if (change) throw new CliException(ExitCodes.Usage, "MISSING_BODY", $"{Commands.Safe(op["name"])} takes a body: {Commands.Safe(op["body"])}. Give it with --data @body.json (or --data '{{…}}'); nothing was sent.",
+                $"ino console describe {x.Operation}");
+            body = [];
+        }
         if (body is not null) envelope["body"] = body;
 
         // Approving or rejecting someone's work is asked about, as `ino campaigns approve` does.
@@ -125,6 +136,12 @@ public static class ConsoleOps
         var key = change ? x.IdempotencyKey ?? Guid.NewGuid().ToString("D") : null;
         (int Status, string Type, byte[] Bytes) answer;
         try { answer = await InoLogin.ConsoleAsync(ctx, profile, target, HttpMethod.Post, "/" + Uri.EscapeDataString(x.Operation), envelope, key, change, ct); }
+        catch (CliException e) when (e.Code is "INVALID_REQUEST" or "INVALID_QUERY" && Shape(op, e.Code) is { } what)
+        {
+            // F10, F11: the engine refused the body or the filters without naming the field; say what the operation takes, from its own table.
+            throw new CliException(e.ExitCode, e.Code, e.Message.StartsWith("Ino refused this:", StringComparison.Ordinal) ? $"Ino refused the {what}{(change ? "; nothing was changed" : "")}." : e.Message,
+                Shape(op, e.Code, full: true) + (e.Hint is null ? "" : " Answer: " + e.Hint));
+        }
         catch (Exception e) when (change && (e is HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested))
         { throw new CliException(ExitCodes.Network, "UNCERTAIN", "Ino did not confirm. Look at the current state before running it again.", $"The same try again: --idempotency-key {key}"); }
 
@@ -140,6 +157,17 @@ public static class ConsoleOps
         if (!json) throw new CliException(ExitCodes.Usage, "NO_OUTPUT", "The answer is a file. Run it again with --output <new file>.");
         var node = JsonNode.Parse(answer.Bytes);
         ctx.Out.WriteLine(x.AsJson ? node?.ToJsonString() : node?.ToJsonString(Pretty));
+    }
+
+    /// <summary>F10, F11: what an operation takes, from the engine's table: its body for a refused body, its filters (with an example) for refused filters.</summary>
+    static string? Shape(JsonObject op, string code, bool full = false)
+    {
+        var name = Commands.Safe(op["name"]);
+        if (code == "INVALID_QUERY" && Text(op["query"]) is { Length: > 0 } query)
+            return full ? $"{name} takes these filters: {Commands.Safe(op["query"])}. Example: ino console run {name}{string.Concat(Params(op).Select(p => $" {p}=<{p}>"))} {query.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries)[0].Trim()}=…" : "filters";
+        if (code == "INVALID_REQUEST" && Text(op["body"]) is { Length: > 2 })
+            return full ? $"{name} takes exactly this body: {Commands.Safe(op["body"])}. See `ino console describe {name}`." : "body";
+        return null;
     }
 
     static async Task<JsonObject> WithSecretAsync(CliContext ctx, string profile, InoLogin.Target target, JsonObject op, string path, JsonObject body, Options x, CancellationToken ct)

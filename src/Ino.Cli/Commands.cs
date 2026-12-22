@@ -125,8 +125,13 @@ public static class Commands
         Bind(describe, pr =>
         {
             var name = pr.GetValue(opArg)!;
-            var info = Catalog.Find(name) ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"{name} is not a channel operation. See `ino api list`.");
+            var info = Catalog.Find(name) ?? throw new CliException(ExitCodes.NotFound, "UNKNOWN_OPERATION", $"{name} is not a channel operation.{Names.DidYouMean(name, Catalog.Operations.Select(o => (o.Name, o.Purpose)))} See `ino api list`.");
             var reference = Docs.SectionFor(name);
+            // F15: the examples are written for the MODERN_ECOM example channel; show them with this profile's channel when it has one.
+            var config = ctx.Profiles.Load();
+            if (reference is not null && (pr.GetValue(profile) ?? config.DefaultProfile) is { } pn && config.Profiles.TryGetValue(pn, out var pf)
+                && pf.Channel is { Length: > 0 } ch && ch.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
+                reference = reference with { Text = reference.Text.Replace("/api/v1/MODERN_ECOM/", $"/api/v1/{ch}/", StringComparison.Ordinal) };
             Write(ctx, pr.GetValue(json), new JsonObject
             {
                 ["operation"] = info.Name, ["class"] = info.Class == OperationClass.Read ? "read" : "write", ["purpose"] = info.Purpose,
@@ -146,7 +151,7 @@ public static class Commands
         {
             var op = pr.GetValue(callArg)!;
             if (Catalog.Find(op) is null && !pr.GetValue(allowUnknown))
-                throw new CliException(ExitCodes.Usage, "UNKNOWN_OPERATION", $"{op} is not a channel operation this CLI knows. See `ino api list`; if the engine is newer, add --allow-unknown.");
+                throw new CliException(ExitCodes.Usage, "UNKNOWN_OPERATION", $"{op} is not a channel operation this CLI knows.{Names.DidYouMean(op, Catalog.Operations.Select(o => (o.Name, o.Purpose)))} See `ino api list`; if the engine is newer, add --allow-unknown.");
             var body = ParseBody(ctx, pr.GetValue(data));
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
             Banner(ctx, resolved);
@@ -205,7 +210,9 @@ public static class Commands
                     + (exit == ExitCodes.Ok ? "\nNothing blocks going live." : "\nNot ready: fix the ✗ items (and recheck the ? ones)."));
                 return;
             }
+            var newer = Doctor.VersionAsync(ctx, Version, ct);
             var report = await Doctor.RunAsync(ctx, pr.GetValue(profile), ct);
+            if (await newer is { } versionCheck) report.Insert(0, versionCheck);
             exit = report.FirstOrDefault(c => c.State == "fail") is { } f ? f.Name switch
             {
                 "profile" => ExitCodes.Usage,
@@ -854,6 +861,33 @@ public static class Commands
         });
         login.Subcommands.Add(loginStatus);
         root.Subcommands.Add(login);
+        // F16 (field test 2026-12-22): the documents named `ino whoami`; it is who this profile is: the person of a sign-in profile, the key of a channel profile.
+        var whoami = new Command("whoami", "Who this profile is: the person you are signed in as, or the channel and key of a channel profile");
+        Bind(whoami, async pr =>
+        {
+            var config = ctx.Profiles.Load();
+            var pn = pr.GetValue(profile) ?? config.DefaultProfile ?? throw new CliException(ExitCodes.Usage, "NO_PROFILE", "No profile yet. Run `ino login` or `ino profile add`.");
+            if (!config.Profiles.TryGetValue(pn, out var stored)) throw new CliException(ExitCodes.Usage, "UNKNOWN_PROFILE", $"There is no profile {pn}. `ino profile list` shows them.");
+            if (stored.SignInOnly)
+            {
+                var (name, prof, _) = ctx.Profiles.ResolveForLogin(pn);
+                var target = InoLogin.TargetOf(prof.BaseUrl);
+                var s = await InoLogin.RefreshAsync(ctx, name, target, ct) ?? throw new CliException(ExitCodes.Auth, "NOT_SIGNED_IN", "Not signed in for this profile. Run `ino login`.");
+                var w = Who(target, s);
+                Write(ctx, pr.GetValue(json), w, $"Profile {name}: signed in as {Human(w)}");
+                return;
+            }
+            var (resolved, _) = ctx.Profiles.ResolveStoredOnly(pn);
+            var id = await ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved)).WhoAmIAsync(ct)
+                ?? throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", "This engine is older and does not say who a key is; `ino doctor` checks the key.");
+            Write(ctx, pr.GetValue(json), new JsonObject
+            {
+                ["profile"] = resolved.ProfileName, ["tenant"] = id.Tenant, ["environment"] = id.Environment, ["channel"] = id.Channel, ["keyPrefix"] = id.KeyPrefix,
+                ["scopes"] = new JsonArray(id.Scopes.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
+            }, $"Profile {resolved.ProfileName}: channel {Safe(JsonValue.Create(id.Channel))} with key {Safe(JsonValue.Create(id.KeyPrefix))}…, tenant {Safe(JsonValue.Create(id.Tenant))} ({Safe(JsonValue.Create(id.Environment))})"
+               + (id.Scopes.Length > 0 ? $"; may call {id.Scopes.Length} operation(s)" : ""));
+        });
+        root.Subcommands.Add(whoami);
         var logoutAll = new Option<bool>("--all") { Description = "End every session you have in this tenant or organization (other machines and AI agents too)" };
         var logout = new Command("logout", "End your sign-in for this profile (ended at Ino, removed from the keychain)") { logoutAll };
         Bind(logout, async pr =>
@@ -1114,7 +1148,7 @@ public static class Commands
         root.Subcommands.Add(logsCmd);
 
         // ---------------------------------------------------------------- setup (P1.1, docs/MCP_CLI_P1_LOG.md): the firm's setup checklist, read only
-        var setupCmd = new Command("setup", "What is set up in this firm and what to do next (program, tiers, catalog, channels, webhooks, campaigns); "
+        var setupCmd = new Command("setup", "What is set up in this firm and what to do next (program, tiers, catalog, channels, webhooks, campaigns, background work); "
             + "read only, needs `ino login`. To set up your AI client instead, use `ino agent setup`");
         Bind(setupCmd, async pr =>
         {
@@ -1666,8 +1700,8 @@ public static class Commands
         var kName = new Option<string>("--name") { Description = "What the key is for, e.g. \"Store POS fleet\"", Required = true };
         var kDescription = new Option<string?>("--description") { Description = "Longer note shown in Power Apps" };
         var kScopes = new Option<string?>("--scopes") { Description = "Operations the key may call, comma separated (e.g. transaction.create,member.get)" };
-        var kFull = new Option<bool>("--full-access") { Description = "Every operation of the channel (instead of --scopes)" };
-        var kExpires = new Option<DateTimeOffset?>("--expires") { Description = "Expiry date (e.g. 2027-06-30)" };
+        var kFull = new Option<bool>("--full-access") { Description = "Every operation the channel allows (its allowed operations, `ino channels list`), instead of --scopes; operations the channel does not allow stay closed" };
+        var kExpires = new Option<string?>("--expires") { Description = "Last day the key works, in your time zone (e.g. 2027-06-30), or an exact time (2027-06-30T18:00, 2027-06-30T15:00:00Z)" };
         var kSave = new Option<string?>("--save-profile") { Description = "Store the key and secret in the keychain as a new channel profile with this name (recommended). It becomes the default only when the default is a sign-in-only profile, and the output says so" };
         var kEnv = new Option<string?>("--env-file") { Description = "Write INO_BASE_URL, INO_CHANNEL, INO_ENVIRONMENT, INO_API_KEY and INO_HMAC_SECRET to this new file (mode 0600; an existing file is not overwritten), the names the connector templates and the CLI read" };
         var kShow = new Option<bool>("--show-secret") { Description = "Print the key and secret here (they end up in your terminal history or an AI agent's transcript)" };
@@ -1678,13 +1712,15 @@ public static class Commands
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
             var dest = new SecretDestinations(pr.GetValue(kSave), pr.GetValue(kEnv), pr.GetValue(kShow), null);
             CheckDestinations(dest, pr.GetValue(kChannel)!, prof, null);
+            // Before anything is sent: a date the engine would refuse is the person's to fix here.
+            var expires = pr.GetValue(kExpires) is { } rawExpiry ? ExpiryOption.Parse(rawExpiry, DateTimeOffset.UtcNow, TimeZoneInfo.Local) : (DateTimeOffset?)null;
             var firmEnvironment = await InoLogin.EnvironmentAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), ct);
             var scopes = pr.GetValue(kScopes)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var body = new JsonObject
             {
                 ["channel"] = pr.GetValue(kChannel), ["name"] = pr.GetValue(kName), ["description"] = pr.GetValue(kDescription),
                 ["scopes"] = scopes is null ? null : new JsonArray(scopes.Select(x => (JsonNode)x).ToArray()), ["fullAccess"] = pr.GetValue(kFull),
-                ["expiresAt"] = pr.GetValue(kExpires)?.ToString("O"),
+                ["expiresAt"] = expires?.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
             };
             var data = await KeyWrite(name, InoLogin.TargetOf(prof.BaseUrl), "api-keys", body,
                 "Ino did not confirm the key. It may have been issued: check `ino keys list` and revoke a key you did not get in Power Apps.");
@@ -1692,8 +1728,29 @@ public static class Commands
             var kept = KeepSecret(dest, prof, firmEnvironment, channelCode, apiKey, secret, data?["keyPrefix"]?.ToString());
             var result = new JsonObject { ["id"] = data?["id"]?.DeepClone(), ["channel"] = channelCode, ["keyPrefix"] = data?["keyPrefix"]?.DeepClone(),
                 ["savedTo"] = new JsonArray(kept.Select(x => (JsonNode)x).ToArray()) };
+            if (expires is { } until) result["expiresAt"] = until.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
             if (dest.Show) { result["apiKey"] = apiKey; result["secret"] = secret; }
+            // F14 (field test 2026-12-22): "full access" is the channel's allowed operations, not every channel operation; say which ones stay closed.
+            var reach = "";
+            if (pr.GetValue(kFull))
+            {
+                try
+                {
+                    var channels = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Get, "channels", null, null, ct);
+                    if (channels?["channels"]?.AsArray().OfType<JsonObject>().FirstOrDefault(c => c["code"]?.ToString() == channelCode)?["allowedOperations"] is JsonArray allowed)
+                    {
+                        var open = allowed.Select(x => x?.ToString() ?? "").Where(x => x.Length > 0).ToHashSet(StringComparer.Ordinal);
+                        var closed = Catalog.Operations.Select(o => o.Name).Where(o => !open.Contains(o)).ToArray();
+                        result["allowedOperations"] = new JsonArray(open.Order(StringComparer.Ordinal).Select(x => (JsonNode)x).ToArray());
+                        result["notAllowedByChannel"] = new JsonArray(closed.Select(x => (JsonNode)x).ToArray());
+                        reach = $"\nFull access is the {open.Count} operation(s) {channelCode} allows." + (closed.Length > 0
+                            ? $" Not in this channel, so this key cannot call them: {string.Join(", ", closed)} (an operation is opened in the channel's mapping, not on the key)." : "");
+                    }
+                }
+                catch (CliException) { reach = $"\nFull access is the operations {channelCode} allows; `ino channels list` shows them."; }
+            }
             Write(ctx, pr.GetValue(json), result, $"Created API key {data?["keyPrefix"]} for {channelCode}." +
+                (expires is { } ends ? $" It works until {ExpiryOption.Describe(ends, TimeZoneInfo.Local)}." : "") + reach +
                 (kept.Count > 0 ? " Saved to " + string.Join(" and ", kept) + "." : "") +
                 (dest.Show ? $"\nAPI key: {apiKey}\nSigning secret: {secret}\nThis is the only time the secret is shown." : ""));
         });
@@ -1929,8 +1986,8 @@ public static class Commands
 
         Command Decision(string action, string description, bool needsVersion, bool needsReason)
         {
-            var cmd = new Command(action, description) { cCode, cReason };
-            if (needsVersion) { cmd.Options.Add(cVersion); cmd.Options.Add(cYes); }
+            // F20 (field test 2026-12-22): every step of the life cycle takes --version and --yes, so a script writes them the same way for each step.
+            var cmd = new Command(action, description) { cCode, cReason, cVersion, cYes };
             Bind(cmd, async pr =>
             {
                 var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
@@ -1939,6 +1996,13 @@ public static class Commands
                 var reason = pr.GetValue(cReason);
                 if (needsReason && string.IsNullOrWhiteSpace(reason)) throw new CliException(ExitCodes.Usage, "REASON_NEEDED", "Give a reason with --reason.");
                 long? version = needsVersion ? pr.GetValue(cVersion) : null;
+                if (!needsVersion && pr.GetValue(cVersion) is { } seen)
+                {
+                    // Withdraw and discard need no version; given one, it is the version the person looked at, and a changed campaign is not touched.
+                    var now = (await ApprovalRead(name, target, code))?["contentVersion"]?.GetValue<long>();
+                    if (now != seen)
+                        throw new CliException(ExitCodes.Conflict, "VERSION_CHANGED", $"The campaign is at content version {now?.ToString() ?? "?"}, not {seen}; nothing was changed. `ino campaigns approval {Safe(JsonValue.Create(code))}` shows it.");
+                }
                 if (needsVersion && version is null)
                 {
                     if (pr.GetValue(json) || pr.GetValue(cYes) || !ctx.InputIsTerminal || ctx.IsCi)
@@ -1981,14 +2045,27 @@ public static class Commands
                 { throw new CliException(ExitCodes.Network, "UNCERTAIN", $"Ino did not confirm. Run `{look}` to see whether it changed."); }
             }
         }
-        var cList = new Command("list", "The firm's campaigns: status, approval, dates and what they gave so far");
+        // F20 (field test 2026-12-22): the same filters as the MCP tool ino_campaigns_list.
+        var cListStatus = new Option<string?>("--status") { Description = "Only campaigns with this status (e.g. Active, Draft) or RUNNING for those running now" };
+        var cListText = new Option<string?>("--text") { Description = "Only campaigns with this word in the code or the name" };
+        var cList = new Command("list", "The firm's campaigns: status, approval, dates and what they gave so far") { cListStatus, cListText };
         Bind(cList, async pr =>
         {
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
             var r = await InoLogin.ManageAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), HttpMethod.Get, "campaigns", null, null, ct);
             var rows = (r?["campaigns"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+            var (wantStatus, wantText) = (pr.GetValue(cListStatus)?.Trim(), pr.GetValue(cListText)?.Trim());
+            if (!string.IsNullOrEmpty(wantStatus) || !string.IsNullOrEmpty(wantText))
+            {
+                rows = rows.Where(c =>
+                    (string.IsNullOrEmpty(wantStatus) || (wantStatus.Equals("RUNNING", StringComparison.OrdinalIgnoreCase)
+                        ? c["live"]?.GetValue<bool>() == true : string.Equals(c["status"]?.ToString(), wantStatus, StringComparison.OrdinalIgnoreCase)))
+                    && (string.IsNullOrEmpty(wantText) || (c["code"]?.ToString() ?? "").Contains(wantText, StringComparison.OrdinalIgnoreCase)
+                        || (c["name"]?.ToString() ?? "").Contains(wantText, StringComparison.OrdinalIgnoreCase))).ToList();
+                if (r is JsonObject whole) { whole = (JsonObject)whole.DeepClone(); whole["campaigns"] = new JsonArray(rows.Select(x => x.DeepClone()).ToArray()); r = whole; }
+            }
             string Day(JsonNode? n) => DateTimeOffset.TryParse(n?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "…";
-            Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? "No campaigns yet." : string.Join("\n", rows.Select(c =>
+            Write(ctx, pr.GetValue(json), r ?? new JsonObject(), rows.Count == 0 ? (string.IsNullOrEmpty(wantStatus) && string.IsNullOrEmpty(wantText) ? "No campaigns yet." : "No campaign matches.") : string.Join("\n", rows.Select(c =>
                 $"{Safe(c["code"])}  {Safe(c["name"])}: {(c["live"]?.GetValue<bool>() == true ? "RUNNING" : Safe(c["status"]))}, approval {Safe(c["approval"])}, {Day(c["start"])} to {Day(c["end"])}"
                 + (c["sales"] is null ? "" : $", {Safe(c["sales"])} {Safe(r?["currency"])} sales, {Safe(c["points"])} points"))));
         });
@@ -2779,7 +2856,9 @@ public static class Commands
             {
                 var code = (int)sent.StatusCode;
                 if (code == 429) throw new CliException(ExitCodes.RateLimited, "NOT_SENT", "Too many submissions from this network in the last hour. Try again later.");
-                if (code is < 200 or >= 300) throw new CliException(ExitCodes.Network, "NOT_SENT", $"Tryino's intake answered {code}; nothing was recorded. Try again later.");
+                if (code is < 200 or >= 300)
+                    throw HttpRefusal.Explain(code, HttpRefusal.Parse(await sent.Content.ReadAsStringAsync(ct)), HttpRefusal.Reference(sent.Headers))
+                          ?? new CliException(ExitCodes.Network, "NOT_SENT", $"Tryino's intake answered {code}; nothing was recorded. Try again later.");
                 string? id = null;
                 try { id = JsonNode.Parse(await sent.Content.ReadAsStringAsync(ct))?["submissionId"]?.GetValue<string>(); } catch (JsonException) { }
                 Write(ctx, pr.GetValue(json), new JsonObject { ["submitted"] = true, ["submissionId"] = id, ["id"] = manifest.Id, ["commit"] = git.Commit },
@@ -2792,12 +2871,29 @@ public static class Commands
 
         // ---------------------------------------------------------------- mcp
         var mcp = new Command("mcp", "Model Context Protocol");
+        // A My Ino (organization) profile has no tenant MCP; F5's advice to use the remote MCP is for a tenant sign-in profile.
+        bool Organization(string? name)
+        {
+            var config = ctx.Profiles.Load();
+            if ((name ?? config.DefaultProfile) is not { } n || !config.Profiles.TryGetValue(n, out var p)) return false;
+            try { return InoLogin.TargetOf(p.BaseUrl).IsOrganization; } catch (CliException) { return false; }
+        }
         var toolsets = new Option<string>("--toolsets") { Description = "Tool sets: dev, integration (comma separated)", DefaultValueFactory = _ => "dev" };
         var allowWrites = new Option<bool>("--allow-writes") { Description = "Offer ino_api_write (TEST profiles only; the client asks before every call)" };
         var serve = new Command("serve", "Run a local MCP server over stdio with this profile (for Claude Code, Claude Desktop, Cursor, VS Code)") { toolsets, allowWrites };
         Bind(serve, async pr =>
         {
-            var (resolved, stored) = ctx.Profiles.ResolveStoredOnly(pr.GetValue(profile));
+            Resolved resolved; Profile stored;
+            try { (resolved, stored) = ctx.Profiles.ResolveStoredOnly(pr.GetValue(profile)); }
+            catch (CliException e) when (e.Code == "LOGIN_ONLY_PROFILE" && !Organization(pr.GetValue(profile)))
+            {
+                // F5 (field test 2026-12-22): the local server signs with a channel key; a sign-in profile reaches the tenant's remote MCP as the person instead.
+                var who = pr.GetValue(profile) ?? ctx.Profiles.Load().DefaultProfile ?? "<profile>";
+                throw new CliException(ExitCodes.Usage, "LOGIN_ONLY_PROFILE",
+                    $"Profile {who} signs in as you and has no channel key, so the local MCP server cannot use it. Use your tenant's remote MCP through it instead: " +
+                    $"`ino mcp proxy --profile {who}` (or let `ino agent setup --client <client> --profile {who} --remote` write it into your AI client).",
+                    "The local server (`ino mcp serve`) is for a channel profile: `ino keys create --channel <code> --name \"…\" --save-profile <name>` on a test tenant.");
+            }
             var sets = pr.GetValue(toolsets)!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
             if (sets.Count == 0 || sets.Any(x => x is not ("dev" or "integration")))
                 throw new CliException(ExitCodes.Usage, "BAD_TOOLSETS", "--toolsets takes dev and/or integration.");
@@ -2843,6 +2939,12 @@ public static class Commands
             var name = pr.GetValue(profile) ?? ctx.Profiles.Load().DefaultProfile
                 ?? throw new CliException(ExitCodes.Usage, "NO_PROFILE", "No profile yet. Create one with `ino profile add`, then run setup again.");
             var remote = pr.GetValue(remoteMcp);
+            // F5: a sign-in profile has no channel key for the local server; the remote MCP through `ino mcp proxy` is the one that works with it.
+            if (!remote && ctx.Profiles.Load().Profiles.TryGetValue(name, out var signIn) && signIn.SignInOnly && !Organization(name))
+            {
+                remote = true;
+                ctx.Err.WriteLine($"Profile {name} signs in as you (no channel key): your AI client gets your tenant's remote MCP through `ino mcp proxy`, as with --remote.");
+            }
             var (stored, _) = remote ? (null!, null!) : ctx.Profiles.ResolveStoredOnly(name);
             if (remote) ctx.Profiles.ResolveForLogin(name);      // the profile must exist; `ino login` signs it in
             else if (stored.Connection.IsLive)
@@ -2872,6 +2974,27 @@ public static class Commands
         var version = new Command("version", "Print the version");
         Bind(version, pr => { Write(ctx, pr.GetValue(json), new JsonObject { ["version"] = Version }, Version); return Task.CompletedTask; });
         root.Subcommands.Add(version);
+
+        // F24 (field test 2026-12-22): a group called without its command (`ino channels`) lists its commands instead of "Required command was not provided".
+        void Groups(Command parent, string path)
+        {
+            foreach (var cmd in parent.Subcommands)
+            {
+                var full = $"{path} {cmd.Name}";
+                if (cmd.Subcommands.Count > 0 && cmd.Action is null)
+                    Bind(cmd, pr =>
+                    {
+                        var rows = cmd.Subcommands.Where(c => !c.Hidden).Select(c => (JsonNode)new JsonObject { ["command"] = $"{full} {c.Name}", ["description"] = c.Description }).ToArray();
+                        var width = cmd.Subcommands.Max(c => c.Name.Length) + 2;
+                        Write(ctx, pr.GetValue(json), new JsonObject { ["command"] = full, ["description"] = cmd.Description, ["commands"] = new JsonArray(rows) },
+                            $"{full}: {cmd.Description}\n\nCommands:\n" + string.Join("\n", cmd.Subcommands.Where(c => !c.Hidden).Select(c => $"  {c.Name.PadRight(width)}{c.Description}"))
+                            + $"\n\nOne in full: {full} <command> --help");
+                        return Task.CompletedTask;
+                    });
+                Groups(cmd, full);
+            }
+        }
+        Groups(root, "ino");
 
         // "@file" is our own way to name a body's file (ParseBody); the parser's response files would read the file as arguments instead.
         var parse = root.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
@@ -2940,7 +3063,8 @@ public static class Commands
         var ok = exitCode == ExitCodes.Ok;
         if (asJson)
         {
-            var o = new JsonObject { ["status"] = res.Status, ["operation"] = operation, ["path"] = res.Path, ["responseCode"] = ChannelClient.ResponseCodeOf(res.Body), ["body"] = body ?? (JsonNode?)JsonValue.Create(res.RawBody) };
+            var o = new JsonObject { ["status"] = res.Status, ["operation"] = operation, ["path"] = res.Path, ["responseCode"] = ChannelClient.ResponseCodeOf(res.Body), ["body"] = body ?? (JsonNode?)JsonValue.Create(res.RawBody),
+                ["result"] = Normalized(res.Status, body, ok) };
             if (hint is not null) o["hint"] = hint;
             (ok ? ctx.Out : ctx.Err).WriteLine(Redaction.Strings(o.ToJsonString(Compact), [conn.ApiKey, conn.Secret]));
             return;
@@ -2950,6 +3074,28 @@ public static class Commands
         text = Redaction.Strings(text, [conn.ApiKey, conn.Secret]);
         if (text.Length > MaxHumanOutput) text = text[..MaxHumanOutput] + "\n…(cut at 64 KB; use --json for the full response)";
         (ok ? ctx.Out : ctx.Err).WriteLine(text);
+    }
+
+    /// <summary>
+    /// F13 (field test 2026-12-22): one shape for every operation's answer, whatever the channel's mapping makes of it: an operation with an outbound mapping
+    /// answers the channel's fields ({httpStatus, message, …}), one without answers the engine's envelope ({ResponseCode, ResponseMessage, Data}).
+    /// <c>body</c> stays as it came; <c>result</c> is {ok, code, message, data} for scripts.
+    /// </summary>
+    internal static JsonObject Normalized(int status, JsonNode? body, bool ok)
+    {
+        static JsonNode? Get(JsonObject o, params string[] names) => names.Select(n => o.FirstOrDefault(kv => string.Equals(kv.Key, n, StringComparison.OrdinalIgnoreCase)).Value).FirstOrDefault(v => v is not null);
+        if (body is not JsonObject b) return new JsonObject { ["ok"] = ok, ["code"] = ok ? "SUCCESS" : $"HTTP_{status}", ["message"] = null, ["data"] = body?.DeepClone() };
+        var code = Get(b, "ResponseCode", "code") is JsonValue c && c.TryGetValue<string>(out var cs) ? cs : null;
+        var message = Get(b, "ResponseMessage", "message", "Message") is JsonValue m && m.TryGetValue<string>(out var ms) ? ms : null;
+        JsonNode? data;
+        if (Get(b, "Data", "data") is { } d && (Get(b, "ResponseCode") is not null || b.Count <= 4)) data = d.DeepClone();
+        else
+        {
+            var rest = (JsonObject)b.DeepClone();
+            foreach (var k in rest.Select(kv => kv.Key).Where(k => k.ToLowerInvariant() is "httpstatus" or "message" or "responsecode" or "responsemessage" or "requestid" or "code").ToList()) rest.Remove(k);
+            data = rest;
+        }
+        return new JsonObject { ["ok"] = ok, ["code"] = code ?? (ok ? "SUCCESS" : $"HTTP_{status}"), ["message"] = message, ["data"] = data };
     }
 
     static void Write(CliContext ctx, bool asJson, JsonNode node, string human) => ctx.Out.WriteLine(asJson ? node.ToJsonString() : human);
@@ -2979,12 +3125,15 @@ public static class Commands
 
     /// <summary>
     /// The preview moves no member, issues no voucher and finds nobody locked in a tier, with the tier engine on. With the engine off the preview is
-    /// empty by nature, yet these tiers decide who moves once it is switched on: that still needs --allow-member-impact (review of finding 13).
+    /// empty by nature, yet these tiers decide who moves once it is switched on: that still needs --allow-member-impact (review of finding 13). An
+    /// estimate from a part of the members (a large program) can miss a few: its zero is not "nobody".
     /// </summary>
-    internal static bool NoEffect(JsonObject? r) => r is not null && r["engineOn"] is JsonValue on && on.TryGetValue<bool>(out var isOn) && isOn
+    internal static bool NoEffect(JsonObject? r) => r is not null && r["engineOn"] is JsonValue on && on.TryGetValue<bool>(out var isOn) && isOn && !Estimated(r)
         && (r["movements"] as JsonArray ?? []).All(m => m?["members"] is JsonValue v && v.TryGetValue<int>(out var n) && n == 0)
         && (r["grants"] as JsonArray ?? []).All(g => g?["vouchers"] is JsonValue v && v.TryGetValue<int>(out var n) && n == 0)
         && (r["locked"] as JsonArray ?? []).Count == 0;
+
+    static bool Estimated(JsonObject r) => r["approximate"] is JsonValue v && v.TryGetValue<bool>(out var yes) && yes;
 
     /// <summary>P1.4b-2: the tier preview as lines (counts only; no member names).</summary>
     internal static string ImpactText(JsonObject? r)
@@ -3002,6 +3151,7 @@ public static class Commands
             sb.AppendLine($"  {g?["vouchers"]} voucher(s) of {Safe(g?["benefit"])} ({Safe(g?["tier"])}){(g?["maxFaceValue"] is JsonValue fv ? $", up to {fv} face value" : "")}, {Safe(g?["when"])}");
         foreach (var l in r["locked"] as JsonArray ?? []) sb.AppendLine($"  {l?["members"]} member(s) locked in {Safe(l?["tier"])}");
         if ((r["movements"] as JsonArray ?? []).Count == 0 && (r["grants"] as JsonArray ?? []).Count == 0) sb.AppendLine("  No member moves and no voucher is issued.");
+        if (Estimated(r)) sb.AppendLine("  These are estimates from a random part of the members. A change that touches very few members can show as none.");
         foreach (var n in r["notes"] as JsonArray ?? []) sb.AppendLine("! " + Safe(n));
         return sb.ToString();
     }

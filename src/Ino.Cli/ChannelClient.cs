@@ -15,7 +15,7 @@ public sealed record Connection(string BaseUrl, string Channel, string ApiKey, s
 public sealed record EngineIdentity(string? Tenant, string Environment, string? Channel, string? KeyPrefix, string[] Scopes);
 
 public sealed record ChannelResponse(int Status, string Method, string Path, JsonNode? Body, string RawBody, DateTimeOffset? ServerDate,
-    string? ContentType = null, byte[]? Bytes = null, TimeSpan? RetryAfter = null);
+    string? ContentType = null, byte[]? Bytes = null, TimeSpan? RetryAfter = null, string? EdgeReference = null);
 
 /// <summary>
 /// After a 401 the profile is paused for 60 seconds (a marker file next to the config): an agent re-running the CLI cannot reach the engine's limit of
@@ -180,11 +180,13 @@ public sealed class ChannelClient(Connection conn, HttpMessageHandler? handler =
             if (contentType is null or "application/json" || contentType.EndsWith("+json", StringComparison.Ordinal))
                 try { node = raw.Length > 0 ? JsonNode.Parse(raw) : null; } catch (JsonException) { }
             var status = (int)res.StatusCode;
+            // A refusal from the firewall in front of Ino may come as text/html with a JSON body (F7).
+            if (node is null && status >= 400) node = HttpRefusal.Parse(raw);
             var retryAfter = res.Headers.RetryAfter is { } ra ? ra.Delta ?? (ra.Date is { } d ? d - now() : null) : null;
             if (status is >= 300 and < 400)
                 throw new CliException(ExitCodes.Business, "REDIRECT", $"The server answered with a redirect ({status}); it was not followed. Check the base URL.");
             if (status == 401) Lock?.Set();
-            return new ChannelResponse(status, method.Method, url.AbsolutePath, node, raw, res.Headers.Date, contentType, resBytes, retryAfter);
+            return new ChannelResponse(status, method.Method, url.AbsolutePath, node, raw, res.Headers.Date, contentType, resBytes, retryAfter, HttpRefusal.Reference(res.Headers));
         }
     }
 
@@ -193,7 +195,8 @@ public sealed class ChannelClient(Connection conn, HttpMessageHandler? handler =
         body is JsonObject o && (o["ResponseCode"] ?? o["responseCode"]) is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
 
     /// <summary>Exit code from the HTTP status, overridden by a non-success engine result code.</summary>
-    public static int ExitCodeOf(ChannelResponse res) => ResponseCodeOf(res.Body) switch
+    public static int ExitCodeOf(ChannelResponse res) => res.Status >= 400 && HttpRefusal.Explain(res.Status, res.Body, res.EdgeReference) is { } edge ? edge.ExitCode
+        : ResponseCodeOf(res.Body) switch
     {
         null or "SUCCESS" => ExitCodes.FromStatus(res.Status),
         "AUTHENTICATION_ERROR" or "FORBIDDEN" => ExitCodes.Auth,
@@ -213,7 +216,8 @@ public sealed class ChannelClient(Connection conn, HttpMessageHandler? handler =
     };
 
     public static string? HintFor(ChannelResponse res) =>
-        res.Status == 429 && ResponseCodeOf(res.Body) == "TOO_MANY_REQUESTS"
+        res.Status >= 400 && HttpRefusal.Explain(res.Status, res.Body, res.EdgeReference) is { } edge ? edge.Message + " " + edge.Hint
+        : res.Status == 429 && ResponseCodeOf(res.Body) == "TOO_MANY_REQUESTS"
             ? "Too many failed sign-ins from your IP address: it is blocked for a minute. Check the key and secret with `ino doctor` after the wait."
             : HintFor(res.Status);
 }

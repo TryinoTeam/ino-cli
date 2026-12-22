@@ -165,7 +165,7 @@ again under a lock when the sale is committed, so two simultaneous sales cannot 
 recorded as external discounts (`externalTotalDiscount`), not as loyalty benefits.
 
 Optional: `transactionDate` (ISO 8601, e.g. `2026-11-25T09:00:00+03:00`) for a sale made earlier, such as a till that was offline. It may be at
-most the channel's `backdateDays` old (Power Apps → Developers → the channel, or `channels/settings.yaml`); older is refused with
+most the channel's `backdateDays` old (Ino Console → Integrations → the channel; in a firm that uses Power Apps, Power Apps → Developers → the channel); older is refused with
 `'transaction_date' is too old for channel …`. Without it the sale is dated now.
 
 ```json
@@ -179,7 +179,7 @@ Same cart shape as `transaction.create` (minus `orderNumber`/`payments`/`awards`
 Response adds `spendablePoints`; each `awards[]` row also carries `CampaignName` (display name; "Program base earn" for the program's base earning; a guest cart
 without a member gets no awards) so the cart can show a readable label instead of the code. For a recognised (non-guest) customer it adds a `redemption` object (points payment, see §12). Optional request field `pointsToSpend` (the points the customer wants to use, e.g. from a slider).
 
-### `transaction.return.inquiry` / `transaction.return.commit`
+### `transaction.return.inquiry` / `transaction.return.quote` / `transaction.return.commit`
 
 ```json
 {
@@ -188,6 +188,11 @@ without a member gets no awards) so the cart can show a readable label instead o
   "returnType": "RETURN"
 }
 ```
+
+`transaction.return.quote` takes the same `orderNumber` and `returnedItems` (plus an optional `returnReason`) and saves nothing. It answers the refund
+breakdown: `cashRefund`, the points given back and taken back, the discount that is reversed, a row per returned line, and the return policy that applied.
+`returnType` is only for `transaction.return.commit` (RETURN or CANCEL). A call without `returnedItems`, or with the items under another name, is refused
+with `PARAMETER_ERROR` that names the field; a quote of no items tells nothing.
 
 ### `customer.get360`
 
@@ -234,6 +239,20 @@ member with another phone is refused with `CONFLICT`. Always check `needsVerific
 { "requestId": "...", "code": "INOL-ABC12345", "orderNumber": "ORD-10045" }
 ```
 Response includes `isValid`/`voucherMessage` (validate) or `status` (redeem).
+
+### Response shapes
+
+An answer has one of two shapes, and which one depends on the operation, not on the call:
+
+- **The channel's own fields.** An operation that has an outbound block in your channel's mapping answers the fields that block names, for
+  example `{ "httpStatus": 200, "message": "Success", "transactionId": "…" }` for `transaction.create` in the standard mapping. Values the
+  mapping takes over without renaming keep the engine's names (`transaction.return.commit`'s `refund` holds `cash_refund` and the like).
+- **The engine's envelope.** An operation without an outbound block (`order.loyalty`, `transaction.batch`, `transaction.batch.status`,
+  `game.programs` in the standard mapping) answers `{ "ResponseCode": "SUCCESS", "ResponseMessage": "…", "RequestId": "…", "Data": { … } }`.
+
+The shape of an operation does not change between calls, so an integration reads each operation the way it was built against. The HTTP status
+is the same in both (200, 400 for `PARAMETER_ERROR`, …). `ino api call --json` adds `result: { ok, code, message, data }`, one shape for every
+operation, for scripts. A later major version of the API may answer every operation in one shape; this one stays as it is.
 
 ## 5 · Standard error catalog
 

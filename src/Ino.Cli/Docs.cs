@@ -76,7 +76,13 @@ public static partial class Docs
     public static DocSection? SectionFor(string operation)
     {
         var rt = Sections.Where(s => s.Doc == "REALTIME_API.md").ToList();
-        return rt.FirstOrDefault(s => s.Heading.Contains(operation, StringComparison.Ordinal))
-            ?? rt.FirstOrDefault(s => s.Text.Contains($"`{operation}`", StringComparison.Ordinal));
+        // F15 (field test 2026-12-22): the operations table names every operation, so it is never "the" section of one; its row is the last resort.
+        static bool Table(DocSection s) => s.Heading.EndsWith("Operations", StringComparison.Ordinal);
+        if (rt.FirstOrDefault(s => s.Heading.Contains($"`{operation}`", StringComparison.Ordinal)) is { } own) return own;
+        if (rt.FirstOrDefault(s => !Table(s) && s.Heading.Contains(operation, StringComparison.Ordinal)) is { } named) return named;
+        if (rt.FirstOrDefault(s => !Table(s) && s.Text.Contains($"`{operation}`", StringComparison.Ordinal)) is { } mentioned) return mentioned;
+        if (rt.FirstOrDefault(Table) is not { } table) return null;
+        var row = table.Text.Split('\n').FirstOrDefault(l => l.StartsWith($"| `{operation}` |", StringComparison.Ordinal));
+        return row is null ? null : table with { Text = "| Operation | Class | Purpose |\n|---|---|---|\n" + row };
     }
 }

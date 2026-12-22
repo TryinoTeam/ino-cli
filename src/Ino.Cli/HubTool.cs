@@ -184,7 +184,9 @@ public static partial class HubTool
         try
         {
             using var res = await http.GetAsync(uri, ct);
-            if (!res.IsSuccessStatusCode) throw new CliException(ExitCodes.Network, "STORE_UNREACHABLE", $"The store catalog answered {(int)res.StatusCode} ({uri.Host}).");
+            if (!res.IsSuccessStatusCode)
+                throw HttpRefusal.Explain((int)res.StatusCode, HttpRefusal.Parse(await res.Content.ReadAsStringAsync(ct)), HttpRefusal.Reference(res.Headers))
+                      ?? new CliException(ExitCodes.Network, "STORE_UNREACHABLE", $"The store catalog answered {(int)res.StatusCode} ({uri.Host}).");
             body = await res.Content.ReadAsStringAsync(ct);
         }
         catch (HttpRequestException e) { throw new CliException(ExitCodes.Network, "STORE_UNREACHABLE", $"Cannot reach {uri.Host}: {e.Message}"); }
@@ -247,7 +249,9 @@ public static partial class HubTool
             {
                 using var res = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 if (res.StatusCode != System.Net.HttpStatusCode.OK)
-                    throw new CliException(ExitCodes.Network, "DOWNLOAD_FAILED", $"{uri.Host} answered {(int)res.StatusCode} for {d.Path}; nothing was written.");
+                    throw (int)res.StatusCode is 403 or 502 or 503 or 504
+                          && HttpRefusal.Explain((int)res.StatusCode, HttpRefusal.Parse(await res.Content.ReadAsStringAsync(cts.Token)), HttpRefusal.Reference(res.Headers)) is { } edge ? edge
+                          : new CliException(ExitCodes.Network, "DOWNLOAD_FAILED", $"{uri.Host} answered {(int)res.StatusCode} for {d.Path}; nothing was written.");
                 if (res.Content.Headers.ContentLength is { } len && len != d.Bytes)
                     throw new CliException(ExitCodes.Business, "DIGEST_MISMATCH", $"The file is {len} bytes, the approved one {d.Bytes}; nothing was written.");
                 await using var stream = await res.Content.ReadAsStreamAsync(cts.Token);

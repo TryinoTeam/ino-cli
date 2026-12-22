@@ -510,12 +510,21 @@ public class ApplyCommandTests
     [InlineData("""{"engineOn":true,"movements":[],"grants":[],"locked":[]}""", true)]
     [InlineData("""{"engineOn":true,"movements":[{"action":"Upgrade","to":"GOLD","members":0}],"grants":[{"vouchers":0}],"locked":[]}""", true)]
     [InlineData("""{"engineOn":false,"movements":[],"grants":[],"locked":[]}""", false)]      // off: the tiers decide later
+    [InlineData("""{"engineOn":true,"approximate":true,"movements":[],"grants":[],"locked":[]}""", false)]    // an estimate: a few members may be missed
     [InlineData("""{"movements":[],"grants":[],"locked":[]}""", false)]                       // unknown: has effect
     [InlineData("""{"movements":[{"action":"Upgrade","to":"GOLD","members":2}],"grants":[],"locked":[]}""", false)]
     [InlineData("""{"movements":[],"grants":[{"vouchers":1}],"locked":[]}""", false)]
     [InlineData("""{"movements":[],"grants":[],"locked":[{"tier":"GOLD","members":1}]}""", false)]
     public void A_preview_without_effect_needs_no_flag(string report, bool none) =>
         Assert.Equal(none, Commands.NoEffect(JsonNode.Parse(report) as JsonObject));
+
+    [Fact]
+    public void An_estimated_effect_says_so()
+    {
+        static string Text(string json) => Commands.ImpactText(JsonNode.Parse(json) as JsonObject);
+        Assert.Contains("estimates from a random part", Text("""{"engineOn":true,"approximate":true,"movements":[],"grants":[],"locked":[]}"""));
+        Assert.DoesNotContain("estimates", Text("""{"engineOn":true,"approximate":false,"movements":[],"grants":[],"locked":[]}"""));
+    }
 
     [Fact]      // E2E TR re-test 20: apply shows a tier rule as the plan does, not as an escaped JSON string
     public void Apply_values_read_like_the_plan()

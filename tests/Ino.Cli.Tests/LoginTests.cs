@@ -235,6 +235,24 @@ public class LoginTests
     }
 
     [Fact]
+    public async Task Keys_create_sends_the_expiry_in_utc_and_refuses_a_past_one_before_asking()
+    {
+        var (h, auth) = await SignedIn();
+        using var _ = h;
+        var (c1, _, e1) = await h.Run("keys", "create", "--channel", "MODERN_ECOM", "--name", "POS", "--full-access", "--save-profile", "pos-old", "--expires", "2020-01-01");
+        Assert.Equal(ExitCodes.Usage, c1);
+        Assert.Contains("five minutes", e1);
+        Assert.Equal(0, auth.KeyCalls);
+
+        var (c2, out2, _) = await h.Run("--json", "keys", "create", "--channel", "MODERN_ECOM", "--name", "POS", "--full-access", "--save-profile", "pos-exp", "--expires", "2099-06-30");
+        Assert.Equal(ExitCodes.Ok, c2);
+        var sent = JsonNode.Parse(auth.LastKeyBody!)!["expiresAt"]!.GetValue<string>();
+        Assert.EndsWith("Z", sent);
+        Assert.Equal(ExpiryOption.Parse("2099-06-30", DateTimeOffset.UtcNow, TimeZoneInfo.Local), DateTimeOffset.Parse(sent));
+        Assert.Equal(sent, JsonNode.Parse(out2)!["expiresAt"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task A_key_made_on_a_live_firm_is_saved_as_live_so_writes_with_it_are_asked_about()
     {
         var (h, auth) = await SignedIn();

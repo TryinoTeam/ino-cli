@@ -314,6 +314,8 @@ public static class InoLogin
     /// One of Ino Console's operations (…/manage/v1/console[/&lt;operation&gt;]): the answer as it came (JSON, a CSV, a picture). A refusal is an error
     /// with the engine's sentence, and the rest of its answer (the field, the confirmations it asks for) as the hint.
     /// </summary>
+    static readonly JsonSerializerOptions Readable = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     public static async Task<(int Status, string Type, byte[] Bytes)> ConsoleAsync(CliContext ctx, string profile, Target target, HttpMethod method, string path, JsonObject? envelope,
         string? idempotencyKey, bool change, CancellationToken ct)
     {
@@ -330,8 +332,8 @@ public static class InoLogin
         var bytes = await res.Content.ReadAsByteArrayAsync(ct);
         var status = (int)res.StatusCode;
         if (res.IsSuccessStatusCode) return (status, res.Content.Headers.ContentType?.MediaType ?? "", bytes);
-        JsonNode? json = null;
-        try { json = JsonNode.Parse(bytes); } catch (JsonException) { }
+        var json = HttpRefusal.Parse(Encoding.UTF8.GetString(bytes));
+        if (HttpRefusal.Explain(status, json, HttpRefusal.Reference(res.Headers)) is { } edge) throw edge;
         var error = Text(json, "error");
         if (json is null && status == 404)
             throw new CliException(ExitCodes.NotFound, "NOT_AVAILABLE", "This environment does not have Ino Console's operations (the engine is older, or Ino Console is off).");
@@ -347,7 +349,9 @@ public static class InoLogin
         if (json is JsonObject o)
         {
             o.Remove("error"); o.Remove("error_description");
-            if (o.Count > 0) hint = o.ToJsonString() is { Length: > 2000 } l ? l[..2000] : o.ToJsonString();
+            // F23 (field test 2026-12-22): the rest of the answer as readable text, not escaped JSON (\u0022); control characters stay escaped.
+            var rest = o.ToJsonString(Readable);
+            if (o.Count > 0) hint = rest.Length > 2000 ? rest[..2000] : rest;
         }
         throw new CliException(status is 401 or 403 ? ExitCodes.Auth : status >= 500 ? ExitCodes.Network : ExitCodes.FromStatus(status), error?.ToUpperInvariant() ?? (status >= 500 ? "UNAVAILABLE" : "REFUSED"), message, hint);
     }
@@ -378,8 +382,8 @@ public static class InoLogin
         if (raw is not null) { req.Content = new ByteArrayContent(raw); req.Content.Headers.ContentType = new("application/json"); }
         using var res = await http.SendAsync(req, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
-        JsonNode? json = null;
-        try { json = JsonNode.Parse(text); } catch (JsonException) { }
+        var json = HttpRefusal.Parse(text);
+        if (!res.IsSuccessStatusCode && HttpRefusal.Explain((int)res.StatusCode, json, HttpRefusal.Reference(res.Headers)) is { } edge) throw edge;
         // The engine's own 404 (e.g. "local_pos 1.2.0 is not saved") is shown as is; a bare 404 means the route is missing.
         // My Ino explains refusals in "message" (the Management API in "error_description").
         var explained = Text(json, "error_description") ?? Text(json, "message");
@@ -409,8 +413,8 @@ public static class InoLogin
         using var http = Http(ctx);
         using var res = await http.PostAsync(new Uri(target.Issuer, "token"), new FormUrlEncodedContent(form), ct);
         var body = await res.Content.ReadAsStringAsync(ct);
-        JsonObject? json = null;
-        try { json = JsonNode.Parse(body) as JsonObject; } catch (JsonException) { }
+        var json = HttpRefusal.Parse(body) as JsonObject;
+        if (!res.IsSuccessStatusCode && HttpRefusal.Explain((int)res.StatusCode, json, HttpRefusal.Reference(res.Headers)) is { } edge) throw edge;
         if (!res.IsSuccessStatusCode || json?["access_token"]?.GetValue<string>() is not { } access)
         {
             var error = json?["error"]?.GetValue<string>() ?? ((int)res.StatusCode).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -451,12 +455,21 @@ public static class InoLogin
             return token;
         }
         var url = new Uri(target.Issuer, $"/t/{target.Tenant}/mcp" + (string.IsNullOrEmpty(toolsets) ? "" : "?toolsets=" + Uri.EscapeDataString(toolsets)));
-        using var http = Http(ctx);
+        using var http = Http(ctx, ProxyWait);
         while (await input.ReadLineAsync(ct) is { } line)
         {
             if (line.Trim().Length == 0) continue;
-            JsonNode? id = null;
-            try { id = (JsonNode.Parse(line) as JsonObject)?["id"]?.DeepClone(); } catch (JsonException) { }
+            JsonNode? id = null; string? method = null;
+            try
+            {
+                var request = JsonNode.Parse(line) as JsonObject;
+                id = request?["id"]?.DeepClone();
+                method = request?["method"] is JsonValue m && m.TryGetValue<string>(out var name) ? name : null;
+            }
+            catch (JsonException) { }
+            // F8: a tool call that Ino or the way to it could not answer is a tool result with isError (the model reads it and tells the person);
+            // only what is not a tool call stays a JSON-RPC error.
+            string Fail(string message) => method == "tools/call" ? ToolFailure(id, message) : Error(id, message);
             async Task<HttpResponseMessage> Send(bool force)
             {
                 var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(line, Encoding.UTF8, "application/json") };
@@ -473,16 +486,24 @@ public static class InoLogin
                 {
                     if (res.StatusCode == HttpStatusCode.Accepted && id is null) continue;
                     var text = await res.Content.ReadAsStringAsync(ct);
-                    JsonNode? parsed = null;
-                    try { parsed = JsonNode.Parse(text); } catch (JsonException) { }
+                    var parsed = HttpRefusal.Parse(text);
                     answer = parsed is JsonObject o && o["jsonrpc"] is not null ? o.ToJsonString()
-                        : Error(id, res.StatusCode == HttpStatusCode.NotFound ? "The remote MCP is not open for this tenant (your firm switched it off, or its engine is an older version)."
+                        : HttpRefusal.Explain((int)res.StatusCode, parsed, HttpRefusal.Reference(res.Headers)) is { } edge ? Fail(edge.Hint is null ? edge.Message : edge.Message + " " + edge.Hint)
+                        : Fail(res.StatusCode == HttpStatusCode.NotFound ? "The remote MCP is not open for this tenant (your firm switched it off, or its engine is an older version)."
                             : (parsed as JsonObject)?["error_description"] is JsonValue d && d.TryGetValue<string>(out var desc) ? desc : $"Ino answered {(int)res.StatusCode}.");
                 }
             }
-            catch (Exception e) when (e is CliException or HttpRequestException || e is TaskCanceledException && !ct.IsCancellationRequested)
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
             {
-                answer = Error(id, e.Message);
+                answer = Fail($"Ino did not answer within {ProxyWait.TotalSeconds:0} seconds. It may still be working: ask again in a minute, or narrow the question.");
+            }
+            catch (HttpRequestException)
+            {
+                answer = Fail("Ino could not be reached from this computer (network, VPN or proxy). Check the connection and ask again.");
+            }
+            catch (CliException e)
+            {
+                answer = Fail(e.Hint is null ? e.Message : e.Message + " " + e.Hint);
             }
             if (id is null) continue;          // a notification never gets an answer, not even an error
             await output.WriteLineAsync(answer);
@@ -491,12 +512,21 @@ public static class InoLogin
         return ExitCodes.Ok;
 
         static string Error(JsonNode? id, string message) => new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = new JsonObject { ["code"] = -32000, ["message"] = message } }.ToJsonString();
+        static string ToolFailure(JsonNode? id, string message) => new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(),
+            ["result"] = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = message }), ["isError"] = true } }.ToJsonString();
     }
 
-    static HttpClient Http(CliContext ctx) => new(ctx.AuthHandler ?? new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: ctx.AuthHandler is null)
-        { Timeout = TimeSpan.FromSeconds(30) };
+    static HttpClient Http(CliContext ctx, TimeSpan? wait = null) => new(ctx.AuthHandler ?? new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: ctx.AuthHandler is null)
+        { Timeout = wait ?? TimeSpan.FromSeconds(30) };
 
-    static IDisposable Lock(CliContext ctx, string profile)
+    /// <summary>F8: how long the proxy waits for one answer. Ino stops a read at 25 s and says so (McpRemote.ReadBudget); a write may take longer.</summary>
+    internal static readonly TimeSpan ProxyWait = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// One ino at a time renews a profile's sign-in. Field test 2026-12-22: a command waiting for the user to allow keychain access holds it,
+    /// so another one waits 10 s and then says why it stops instead of crashing with the file error.
+    /// </summary>
+    internal static IDisposable Lock(CliContext ctx, string profile, int tries = 100)
     {
         var dir = Path.Combine(Path.GetDirectoryName(ctx.Profiles.ConfigPath)!, "state");
         Directory.CreateDirectory(dir);
@@ -504,7 +534,13 @@ public static class InoLogin
         for (var i = 0; ; i++)
         {
             try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
-            catch (IOException) when (i < 100) { Thread.Sleep(100); }
+            catch (IOException) when (i < tries) { Thread.Sleep(100); }
+            catch (IOException)
+            {
+                throw new CliException(ExitCodes.Conflict, "SIGN_IN_BUSY",
+                    $"Another ino command is using the sign-in of profile {profile} right now.",
+                    "Try again when it has finished. If one is waiting for you to allow keychain access, answer that window first.");
+            }
         }
     }
 

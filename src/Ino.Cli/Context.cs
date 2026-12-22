@@ -30,6 +30,12 @@ public sealed class CliContext
     /// <summary>Runs an external command (claude mcp add-json); tests replace it.</summary>
     public Func<string, string[], int>? RunProcess { get; init; }
 
+    /// <summary>
+    /// F22 (field test 2026-12-22): the newest released version of ino (GitHub's latest release of TryinoTeam/ino-cli), for `ino doctor`; null when it is
+    /// not known. Only the real process asks (INO_NO_UPDATE_CHECK=1 turns it off); tests and other contexts never reach the network for it.
+    /// </summary>
+    public Func<CancellationToken, Task<string?>>? LatestRelease { get; init; }
+
     /// <summary>The live firm's code given with --live-firm, or already typed for this command: a write to that firm is not asked about again.</summary>
     public string? LiveFirm { get; set; }
 
@@ -44,7 +50,23 @@ public sealed class CliContext
             Out = Console.Out, Err = Console.Error, In = Console.In, InputIsTerminal = !Console.IsInputRedirected, Env = env,
             Profiles = new ProfileStore(SecretStores.ForPlatform(), env: env),
             ReadHidden = ReadHiddenLine,
+            LatestRelease = env.TryGetValue("INO_NO_UPDATE_CHECK", out var off) && off is "1" or "true" ? null : LatestReleaseAsync,
         };
+    }
+
+    static async Task<string?> LatestReleaseAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("ino-cli");
+            http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            using var res = await http.GetAsync("https://api.github.com/repos/TryinoTeam/ino-cli/releases/latest", ct);
+            if (!res.IsSuccessStatusCode) return null;
+            var tag = System.Text.Json.Nodes.JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["tag_name"]?.ToString();
+            return tag is { Length: > 1 and < 30 } t ? t.TrimStart('v') : null;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException) { return null; }
     }
 
     /// <summary>Reads one line from the terminal without echo.</summary>
