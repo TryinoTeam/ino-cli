@@ -154,7 +154,7 @@ public static class Commands
                 throw new CliException(ExitCodes.Usage, "UNKNOWN_OPERATION", $"{op} is not a channel operation this CLI knows.{Names.DidYouMean(op, Catalog.Operations.Select(o => (o.Name, o.Purpose)))} See `ino api list`; if the engine is newer, add --allow-unknown.");
             var body = ParseBody(ctx, pr.GetValue(data));
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             LiveGuard.Check(ctx, resolved.Connection, op, pr.GetValue(yes), pr.GetValue(live));
             var res = await ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved)).CallOperationAsync(op, body, ct);
             exit = ChannelClient.ExitCodeOf(res);
@@ -245,7 +245,7 @@ public static class Commands
         Bind(evList, async pr =>
         {
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             RequireLiveFlag(resolved, pr.GetValue(liveFlag), "events list");
             if (pr.GetValue(typesOpt) is { } lt0) await CheckTypes(ctx.ClientFactory(resolved.Connection, null), lt0, ct);
             var q = $"events?limit={Math.Clamp(pr.GetValue(limitOpt), 1, 500)}" + (pr.GetValue(after) is { } a ? "&after=" + Uri.EscapeDataString(a) : "")
@@ -263,7 +263,7 @@ public static class Commands
         Bind(tail, async pr =>
         {
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             RequireLiveFlag(resolved, pr.GetValue(liveFlag), "events tail");
             var client = ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved));
             string? cursor = null;
@@ -306,7 +306,7 @@ public static class Commands
             var secret = ctx.Profiles.DeviceSecret(resolved);
             if (pr.GetValue(printSecret)) { ctx.Out.WriteLine(secret); return; }
             var target = StandardWebhooks.ValidateLocalTarget(pr.GetValue(forwardTo) ?? throw new CliException(ExitCodes.Usage, "USAGE", "--forward-to is required (or --print-secret)."));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             RequireLiveFlag(resolved, pr.GetValue(liveFlag), "listen");
             var feedClient = ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved));
             if (pr.GetValue(typesOpt) is { } lt) await CheckTypes(feedClient, lt, ct);
@@ -370,7 +370,7 @@ public static class Commands
             {
                 var (method, path, body, isWrite, showSecret) = build(pr);
                 var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-                Banner(ctx, resolved);
+                Banner(ctx, resolved, pr.GetValue(json));
                 if (isWrite)
                 {
                     if (cmd.Name == "create" && resolved.Connection.IsLive)
@@ -469,7 +469,7 @@ public static class Commands
             if (!System.Text.RegularExpressions.Regex.IsMatch(t, "^[a-z][a-z0-9_]{1,63}$")) throw new CliException(ExitCodes.Usage, "BAD_JOB_TYPE", "Job types look like point_load.");
             var body = ParseBody(ctx, pr.GetValue(jobData)) ?? [];
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             LiveGuard.CheckWrite(ctx, resolved.Connection, $"jobs submit {t}", pr.GetValue(jobYes), pr.GetValue(jobLive));
             var res = await ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved)).SendAsync(HttpMethod.Post, $"jobs/{t}", body, ct);
             exit = ChannelClient.ExitCodeOf(res);
@@ -523,7 +523,7 @@ public static class Commands
         Bind(check, async pr =>
         {
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             var q = $"certification?suite={Uri.EscapeDataString(pr.GetValue(suiteOpt)!)}&hours={Math.Clamp(pr.GetValue(hoursOpt), 1, 720)}";
             var res = await ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved)).GetAsync(q, ct);
             exit = ChannelClient.ExitCodeOf(res);
@@ -590,7 +590,7 @@ public static class Commands
         Bind(cstatus, async pr =>
         {
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             var res = await ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved)).GetAsync("connector/status", ct);
             exit = ChannelClient.ExitCodeOf(res);
             if (exit != ExitCodes.Ok || ((res.Body as JsonObject)?["Data"] as JsonObject)?["connectors"] is not JsonArray list) { WriteResponse(ctx, pr.GetValue(json), resolved.Connection, res, "connector.status", exit); return; }
@@ -1586,7 +1586,7 @@ public static class Commands
             var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
             if (resolved.Connection.Environment == "live")
                 throw new CliException(ExitCodes.Usage, "LIVE_FIRM", "Acceptance scenarios create members and orders: run them on a test firm's profile, never a live one.");
-            Banner(ctx, resolved);
+            Banner(ctx, resolved, pr.GetValue(json));
             var client = ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved));
             var run = TestRun.NewRunId();
             var results = new List<TestRun.ScenarioResult>();
@@ -2825,7 +2825,7 @@ public static class Commands
             else if (!pr.GetValue(subNoCheck))
             {
                 var resolved = ctx.Profiles.Resolve(pr.GetValue(profile));
-                Banner(ctx, resolved);
+                Banner(ctx, resolved, pr.GetValue(json));
                 var client = ctx.ClientFactory(resolved.Connection, ctx.Profiles.LockFor(resolved));
                 var suite = pr.GetValue(subSuite) ?? (manifest.Category.Equals("POS", StringComparison.OrdinalIgnoreCase) ? "pos" : "ecommerce");
                 if (suite is not ("pos" or "ecommerce")) throw new CliException(ExitCodes.Usage, "BAD_SUITE", "--suite: pos or ecommerce.");
@@ -3052,8 +3052,11 @@ public static class Commands
         ((body as JsonObject)?["Data"] as JsonObject)?["secret"]?.GetValue<string>() ?? (body as JsonObject)?["secret"]?.GetValue<string>();
 
     /// <summary>Which profile and environment a call uses, on stderr, so a person or an agent always sees where it is going.</summary>
-    static void Banner(CliContext ctx, Resolved r) =>
-        ctx.Err.WriteLine($"[{r.ProfileName ?? "env"} · {(r.Connection.IsLive ? "LIVE" : "test")} · {r.Connection.Channel}]");
+    static void Banner(CliContext ctx, Resolved r, bool asJson)
+    {
+        // With --json, stderr holds one JSON object or nothing (field test 2026-12-23); the answer names the environment itself.
+        if (!asJson) ctx.Err.WriteLine($"[{r.ProfileName ?? "env"} · {(r.Connection.IsLive ? "LIVE" : "test")} · {r.Connection.Channel}]");
+    }
 
     static void WriteResponse(CliContext ctx, bool asJson, Connection conn, ChannelResponse res, string operation, int exitCode)
     {
@@ -3062,7 +3065,7 @@ public static class Commands
         var ok = exitCode == ExitCodes.Ok;
         if (asJson)
         {
-            var o = new JsonObject { ["status"] = res.Status, ["operation"] = operation, ["path"] = res.Path, ["responseCode"] = ChannelClient.ResponseCodeOf(res.Body), ["body"] = body ?? (JsonNode?)JsonValue.Create(res.RawBody),
+            var o = new JsonObject { ["status"] = res.Status, ["environment"] = conn.IsLive ? "live" : "test", ["operation"] = operation, ["path"] = res.Path, ["responseCode"] = ChannelClient.ResponseCodeOf(res.Body), ["body"] = body ?? (JsonNode?)JsonValue.Create(res.RawBody),
                 ["result"] = Normalized(res.Status, body, ok) };
             if (hint is not null) o["hint"] = hint;
             (ok ? ctx.Out : ctx.Err).WriteLine(Redaction.Strings(o.ToJsonString(Compact), [conn.ApiKey, conn.Secret]));

@@ -168,6 +168,13 @@ Optional: `transactionDate` (ISO 8601, e.g. `2026-11-25T09:00:00+03:00`) for a s
 most the channel's `backdateDays` old (Ino Console → Integrations → the channel; in a firm that uses Power Apps, Power Apps → Developers → the channel); older is refused with
 `'transaction_date' is too old for channel …`. Without it the sale is dated now.
 
+**Weighed and measured goods.** A line may say its `unit`: `kg`, `g`, `l`, `ml`, `cl`, or `pc` (also `adet`, `ea`, `C62`) for counted goods, which is
+also what a line without `unit` is. `qty` keeps up to three decimals: `{ "sku": "BANANA", "qty": 0.375, "unit": "kg", "unitPrice": "49.90" }`. Ino keeps
+weighed goods in kilograms and measured goods in litres, so `qty` 375 with `unit` `g` and a price per gram is kept as 0.375 kg at the price per kilogram;
+the line's amount does not change. Any other unit (a length, a box) is refused with `PARAMETER_ERROR`, and so is more than 1,000,000 on one line. Each
+weighed line may differ from the basket total by a cent (the till rounds every weighed line on its own). A return names the same unit or none; a line
+sold in kg cannot be returned in l.
+
 ```json
 200 OK
 { "httpStatus": 200, "message": "Success", "transactionId": "..." }

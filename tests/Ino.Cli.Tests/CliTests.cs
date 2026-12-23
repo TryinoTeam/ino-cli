@@ -200,6 +200,22 @@ public class CallTests
     }
 
     [Fact]
+    public async Task With_json_a_refusal_is_one_json_object_on_stderr_that_names_the_environment()
+    {
+        // Field test 2026-12-23: a "[profile · test · channel]" line came before the JSON, so a script could not read it.
+        using var h = new Harness();
+        await h.AddProfile();
+        h.Http = new FakeHandler(HttpStatusCode.BadRequest, "{\"ResponseCode\":\"PARAMETER_ERROR\",\"ResponseMessage\":\"no\"}");
+        var (_, output, err) = await h.Run("api", "call", "customer.get360", "--data", "{}", "--json");
+        Assert.Equal("", output);
+        var o = System.Text.Json.Nodes.JsonNode.Parse(err)!;
+        Assert.Equal(400, o["status"]!.GetValue<int>());
+        Assert.Equal("test", o["environment"]!.ToString());
+        // A person still sees where the call went.
+        Assert.StartsWith("[", (await h.Run("api", "call", "customer.get360", "--data", "{}")).Err);
+    }
+
+    [Fact]
     public async Task Json_output_hides_a_secret_with_characters_json_escapes()
     {
         using var h = new Harness();
