@@ -33,10 +33,10 @@ public static partial class Redaction
         }
     }
 
-    [GeneratedRegex(@"\b(ik_[A-Za-z0-9_\-]{8,}|iak_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9+/=]{16,})")]
+    [GeneratedRegex(@"\b(ik_[A-Za-z0-9_\-]{8,}|iak_[A-Za-z0-9_\-]{8,}|whsec_[A-Za-z0-9+/=]{16,})|(?<=/wallet/apple/card/)[A-Za-z0-9_\-]{16,}")]
     private static partial Regex SecretPattern();
 
-    /// <summary>Masks anything shaped like an Ino key or a webhook secret (MCP output: the model never sees one, whatever field it sits in).</summary>
+    /// <summary>Masks anything shaped like an Ino key, a webhook secret or a link to a member's own Wallet card (MCP output: the model never sees one, whatever field it sits in).</summary>
     public static string Patterns(string text) => SecretPattern().Replace(text, Mask);
 
     public static string Strings(string text, IEnumerable<string?> secrets)

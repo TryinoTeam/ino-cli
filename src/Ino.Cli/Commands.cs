@@ -1702,11 +1702,13 @@ public static class Commands
         var kScopes = new Option<string?>("--scopes") { Description = "Operations the key may call, comma separated (e.g. transaction.create,member.get)" };
         var kFull = new Option<bool>("--full-access") { Description = "Every operation the channel allows (its allowed operations, `ino channels list`), instead of --scopes; operations the channel does not allow stay closed" };
         var kExpires = new Option<string?>("--expires") { Description = "Last day the key works, in your time zone (e.g. 2027-06-30), or an exact time (2027-06-30T18:00, 2027-06-30T15:00:00Z)" };
+        var kIps = new Option<string?>("--allow-ip") { Description = "Addresses or ranges the key works from, comma separated (e.g. 203.0.113.10,203.0.113.0/24); without it, any address" };
+        var kAccept = new Option<string[]>("--accept") { Description = "What Ino asked you to accept by name, e.g. attest_anywhere (a key that may say it verified a member and works from any address) or pin_device (a till that takes members' PINs on a device facing them)", AllowMultipleArgumentsPerToken = false };
         var kSave = new Option<string?>("--save-profile") { Description = "Store the key and secret in the keychain as a new channel profile with this name (recommended). It becomes the default only when the default is a sign-in-only profile, and the output says so" };
         var kEnv = new Option<string?>("--env-file") { Description = "Write INO_BASE_URL, INO_CHANNEL, INO_ENVIRONMENT, INO_API_KEY and INO_HMAC_SECRET to this new file (mode 0600; an existing file is not overwritten), the names the connector templates and the CLI read" };
         var kShow = new Option<bool>("--show-secret") { Description = "Print the key and secret here (they end up in your terminal history or an AI agent's transcript)" };
         var keysCreate = new Command("create", "Create an API key for a channel. The secret is shown once: keep it with --save-profile, --env-file or --show-secret")
-            { kChannel, kName, kDescription, kScopes, kFull, kExpires, kSave, kEnv, kShow };
+            { kChannel, kName, kDescription, kScopes, kFull, kIps, kAccept, kExpires, kSave, kEnv, kShow };
         Bind(keysCreate, async pr =>
         {
             var (name, prof, _) = ctx.Profiles.ResolveForLogin(pr.GetValue(profile));
@@ -1714,12 +1716,17 @@ public static class Commands
             CheckDestinations(dest, pr.GetValue(kChannel)!, prof, null);
             // Before anything is sent: a date the engine would refuse is the person's to fix here.
             var expires = pr.GetValue(kExpires) is { } rawExpiry ? ExpiryOption.Parse(rawExpiry, DateTimeOffset.UtcNow, TimeZoneInfo.Local) : (DateTimeOffset?)null;
+            // An empty value (a variable that is not set) must not quietly become a key that works from everywhere.
+            var ips = pr.GetValue(kIps)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ips is { Length: 0 }) throw new CliException(ExitCodes.Usage, "USAGE", "--allow-ip has no address. Name at least one, or leave the option out for a key that works from any address.");
             var firmEnvironment = await InoLogin.EnvironmentAsync(ctx, name, InoLogin.TargetOf(prof.BaseUrl), ct);
             var scopes = pr.GetValue(kScopes)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var body = new JsonObject
             {
                 ["channel"] = pr.GetValue(kChannel), ["name"] = pr.GetValue(kName), ["description"] = pr.GetValue(kDescription),
                 ["scopes"] = scopes is null ? null : new JsonArray(scopes.Select(x => (JsonNode)x).ToArray()), ["fullAccess"] = pr.GetValue(kFull),
+                ["allowedCidrs"] = ips is not null ? new JsonArray(ips.Select(x => (JsonNode)x).ToArray()) : null,
+                ["accept"] = pr.GetValue(kAccept) is { Length: > 0 } accepted ? new JsonArray(accepted.Select(x => (JsonNode)x).ToArray()) : null,
                 ["expiresAt"] = expires?.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture),
             };
             var data = await KeyWrite(name, InoLogin.TargetOf(prof.BaseUrl), "api-keys", body,
@@ -1750,6 +1757,7 @@ public static class Commands
                 catch (CliException) { reach = $"\nFull access is the operations {channelCode} allows; `ino channels list` shows them."; }
             }
             Write(ctx, pr.GetValue(json), result, $"Created API key {data?["keyPrefix"]} for {channelCode}." +
+                (ips is null ? " It works from any address." : $" It works from {string.Join(", ", ips)}.") +
                 (expires is { } ends ? $" It works until {ExpiryOption.Describe(ends, TimeZoneInfo.Local)}." : "") + reach +
                 (kept.Count > 0 ? " Saved to " + string.Join(" and ", kept) + "." : "") +
                 (dest.Show ? $"\nAPI key: {apiKey}\nSigning secret: {secret}\nThis is the only time the secret is shown." : ""));

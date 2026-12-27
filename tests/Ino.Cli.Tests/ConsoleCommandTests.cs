@@ -21,6 +21,7 @@ public class ConsoleCommandTests
           {"name":"credentials.create","title":"Add a credential","change":true,"params":[],"body":"{name}","secret":"secret","secretKey":"credentials.transport-key"},
           {"name":"catalog-connector.test","title":"Try","change":false,"params":[],"body":"{connection{}}","secret":"connection.password","secretKey":"credentials.transport-key"},
           {"name":"games.picture-upload","title":"Upload","change":true,"params":["code"],"body":"the picture file","upload":true},
+          {"name":"pictures.upload","title":"Upload","change":true,"params":[],"body":"the picture file","upload":true},
           {"name":"campaigns.check","title":"Check a draft","change":false,"params":[],"body":"{campaign, timeZone}"},
           {"name":"members.c360","title":"Customer 360","change":false,"params":["id","part"],"query":"order","body":null,"choices":{"part":["wallet","profile"]}}],
          "consoleOnly":{"/api/users/role":"Giving a role stays with a person."}}
@@ -186,6 +187,9 @@ public class ConsoleCommandTests
         File.WriteAllBytes(picture, [1, 2, 3]);
         Assert.Equal(ExitCodes.Ok, (await Run(h, "run", "games.picture-upload", "code=wheel", "--file", picture)).Code);
         Assert.Equal("AQID", f.Runs[^1].Body["file"]!.ToString());
+        Assert.False(f.Runs[^1].Body.AsObject().ContainsKey("fileName"));
+        Assert.Equal(ExitCodes.Ok, (await Run(h, "run", "pictures.upload", "--file", picture)).Code);
+        Assert.Equal(Path.GetFileName(picture), f.Runs[^1].Body["fileName"]!.ToString());
     }
 
     [Fact]

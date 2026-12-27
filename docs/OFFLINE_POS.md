@@ -36,6 +36,9 @@ Since #128 K5 a till that sells offline can let the member pay with points, up t
 - Returning a point-paid sale gives the points back to the member's normal balance (not to the reservation).
 - If a sale with points arrives after the reservation expired and the free balance is not enough, it is refused (`CONFLICT`, "not
   enough points") — send the night's sales **before** taking the next member list.
+- In a program that **enforces** the member check at the till, points cannot be spent offline: the list has
+  `"offlineSpending": false`, the channel's reservations are released, and a queued sale paid with points is refused. Treat every stored
+  `offlineSpendable` as `0`, also of members that did not come in the run.
 
 ## 2 · `transactionDate` validity window
 

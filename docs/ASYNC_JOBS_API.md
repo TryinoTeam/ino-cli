@@ -44,6 +44,10 @@ Body: `{}`. Response `Data`:
 | `result` | `{ "available": true, "expiresAt": "...", "url": "..." }` once `READY`; `null` otherwise |
 | `createdAt` / `startedAt` / `finishedAt` | Timestamps |
 
+A job that is running while the server restarts goes on by itself: it counts its rows from the start again, and a
+row that was already applied is not applied twice. A job that keeps being stopped ends as `FAILED`; `successRows` then says how many rows
+were applied at least.
+
 A job id that doesn't exist, or belongs to a different channel, returns `NOT_FOUND` — the API never
 reveals whether a job id exists under another channel.
 

@@ -109,6 +109,7 @@ public static class ConsoleOps
             if (x.File is null || !File.Exists(x.File)) throw new CliException(ExitCodes.Usage, "NO_FILE", x.File is null ? "Give the picture with --file <path>." : $"{x.File} does not exist.");
             if (new FileInfo(x.File).Length is 0 or > 1024 * 1024) throw new CliException(ExitCodes.Usage, "BAD_FILE", "The picture must be at most 1 MB.");
             envelope["file"] = Convert.ToBase64String(await File.ReadAllBytesAsync(x.File, ct));
+            if (Text(op["name"]) == "pictures.upload") envelope["fileName"] = Path.GetFileName(x.File);
         }
         else if (x.File is not null) throw new CliException(ExitCodes.Usage, "NO_FILE_TAKEN", $"{x.Operation} takes no file; the body goes in --data @file.");
 
@@ -148,7 +149,7 @@ public static class ConsoleOps
         var json = answer.Type.StartsWith("application/json", StringComparison.OrdinalIgnoreCase);
         if (x.Output is not null)
         {
-            WriteFile(ctx, x.Output, json ? Encoding.UTF8.GetBytes(JsonNode.Parse(answer.Bytes)!.ToJsonString(Pretty) + "\n") : answer.Bytes, output == "secret" && json);
+            WriteFile(ctx, x.Operation, x.Output, json ? Encoding.UTF8.GetBytes(JsonNode.Parse(answer.Bytes)!.ToJsonString(Pretty) + "\n") : answer.Bytes, output == "secret" && json);
             var note = $"{x.Operation}: done; the answer is in {x.Output} (mode 0600).{(output == "secret" ? " It holds a secret that is not shown again: keep it out of version control." : "")}";
             ctx.Out.WriteLine(x.AsJson ? new JsonObject { ["operation"] = x.Operation, ["file"] = x.Output }.ToJsonString() : note);
             return;
@@ -199,7 +200,7 @@ public static class ConsoleOps
         return body;
     }
 
-    static void WriteFile(CliContext ctx, string file, byte[] bytes, bool secret)
+    static void WriteFile(CliContext ctx, string operation, string file, byte[] bytes, bool secret)
     {
         var opts = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) opts.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -208,7 +209,8 @@ public static class ConsoleOps
         {
             // The change is made: a secret that reached nowhere is lost, so it goes to stderr once (as `ino keys create` does).
             if (secret) ctx.Err.WriteLine($"The answer, shown once:\n{Encoding.UTF8.GetString(bytes)}");
-            throw new CliException(ExitCodes.Business, "FILE_NOT_WRITTEN", $"It was done, but {file} could not be written ({e.Message}).");
+            throw new CliException(ExitCodes.Business, "FILE_NOT_WRITTEN", $"It was done, but {file} could not be written ({e.Message}).",
+                operation == "cards.create-batch" ? "The codes of this batch are lost. Withdraw it (ino console run cards.batches, then cards.cancel-batch) and make a new one." : null);
         }
     }
 }

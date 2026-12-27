@@ -235,6 +235,29 @@ public class LoginTests
     }
 
     [Fact]
+    public async Task Keys_create_sends_the_addresses_and_what_a_person_accepted()
+    {
+        var (h, auth) = await SignedIn();
+        using var _ = h;
+        Assert.Equal(ExitCodes.Ok, (await h.Run("keys", "create", "--channel", "STORE_POS", "--name", "Tills", "--scopes", "member.identify,verify:attest", "--allow-ip", "203.0.113.10, 198.51.100.0/24", "--save-profile", "tills-a")).Code);
+        var sent = JsonNode.Parse(auth.LastKeyBody!)!;
+        Assert.Equal(["203.0.113.10", "198.51.100.0/24"], sent["allowedCidrs"]!.AsArray().Select(x => x!.GetValue<string>()));
+        Assert.Null(sent["accept"]);
+        Assert.Equal(ExitCodes.Ok, (await h.Run("keys", "create", "--channel", "STORE_POS", "--name", "Tills", "--scopes", "member.identify,verify:attest", "--accept", "attest_anywhere", "--save-profile", "tills-b")).Code);
+        sent = JsonNode.Parse(auth.LastKeyBody!)!;
+        Assert.Null(sent["allowedCidrs"]);
+        var calls = auth.KeyCalls;
+        foreach (var none in new[] { "", " , " })
+        {
+            var (code, _, err) = await h.Run("keys", "create", "--channel", "STORE_POS", "--name", "Tills", "--full-access", "--allow-ip", none, "--save-profile", "tills-c");
+            Assert.Equal(ExitCodes.Usage, code);
+            Assert.Contains("--allow-ip has no address", err);
+        }
+        Assert.Equal(calls, auth.KeyCalls);
+        Assert.Equal(["attest_anywhere"], sent["accept"]!.AsArray().Select(x => x!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task Keys_create_sends_the_expiry_in_utc_and_refuses_a_past_one_before_asking()
     {
         var (h, auth) = await SignedIn();
